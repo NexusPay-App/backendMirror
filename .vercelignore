@@ -4,5 +4,4 @@
 src/BotContracts/**
 mpesa-webhook-service/**
 tests/**
-tools/**
 *.md
