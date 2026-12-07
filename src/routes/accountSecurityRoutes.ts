@@ -13,6 +13,7 @@ import {
   persistentLimit,
 } from "../middleware/securityControls";
 import { VerifiedSession } from "../models/verifiedSession";
+import { User } from "../models/models";
 import { securityStore } from "../models/security";
 import { clearSessionCookie, revokeUserSessions } from "../services/sessions";
 import { auditEvent } from "../services/securityAudit";
@@ -51,6 +52,54 @@ router.post(
   persistentLimit("reauth", 10),
   requireFreshAuthentication,
   (_req, res) => res.json({ success: true }),
+);
+// First password for accounts that signed up with Google and never set one.
+// Existing passwords cannot be replaced here; that stays behind re-auth.
+router.post(
+  "/settings/password",
+  persistentLimit("set-password", 5),
+  async (req, res) => {
+    if (req.user.password)
+      return res.status(409).json({
+        success: false,
+        message: "A password is already set for this account.",
+      });
+    if (
+      req.user.recoveryRestrictedUntil &&
+      new Date(req.user.recoveryRestrictedUntil).getTime() > Date.now()
+    )
+      return res.status(403).json({
+        success: false,
+        message:
+          "Security settings are temporarily restricted after account recovery.",
+      });
+    const password = req.body?.password;
+    if (
+      typeof password !== "string" ||
+      password.length < 12 ||
+      password.length > 72 ||
+      Buffer.byteLength(password, "utf8") > 72 ||
+      !/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(password)
+    )
+      return res.status(400).json({
+        success: false,
+        message:
+          "Password must be 12–72 characters and include an uppercase letter, a lowercase letter and a number.",
+      });
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ success: false });
+    if (user.password)
+      return res.status(409).json({
+        success: false,
+        message: "A password is already set for this account.",
+      });
+    user.password = password;
+    if (!user.authMethods?.includes("password"))
+      user.authMethods = [...(user.authMethods || []), "password"];
+    await user.save();
+    await queueSecurityNotice(user, "credentials-change", randomUUID());
+    res.json({ success: true, data: { hasPassword: true } });
+  },
 );
 router.post(
   "/payment-approvals/options",

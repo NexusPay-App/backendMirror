@@ -17,7 +17,8 @@ export async function botRpc<T>(url: string, method: string, params: unknown[] =
       lastError = error;
       // Retry transient network / HTTP failures; do not retry JSON-RPC application errors.
       const message = error instanceof Error ? error.message : String(error);
-      const transient = /fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|HTTP 5\d\d|network/i.test(message)
+      const transient = /fetch failed|ETIMEDOUT|ECONNRESET|ECONNREFUSED|timeout|timed out|HTTP 5\d\d|network/i.test(message)
+        || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
         || (error instanceof TypeError && /fetch/i.test(message));
       if (!transient || attempt === retries - 1) break;
       await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));

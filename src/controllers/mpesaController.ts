@@ -31,6 +31,7 @@ import { logger } from '../config/logger';
 import { smartWallet } from 'thirdweb/wallets';
 import { privateKeyToAccount } from '../services/signingBoundary';
 import { bundlerUrlFor } from '../config/mainnetPayments';
+import { FEE_CHAINS, resolveFeeChain } from '../config/chains';
 import axios from "axios";
 import { generateTimestamp, getMpesaAccessToken } from "../services/mpesaUtils";
 import { getConversionRateWithCaching as getKESRate } from '../services/rates'
@@ -76,7 +77,6 @@ async function getTokenBalanceOnChain(
         
         return Number(formatUnits(balance, tokenConfig.decimals));
     } catch (error) {
-        console.error("Operation diagnostic");
         return 0; // Return 0 on error to avoid breaking the flow
     }
 }
@@ -372,9 +372,7 @@ export const withdrawToMpesa = async (req: Request, res: Response, next: NextFun
         
         // Check if user has sufficient balance
         try {
-            console.log("Operation diagnostic");
             const userBalance = await getWalletBalance(authenticatedUser.walletAddress, chain);
-            console.log("Operation diagnostic");
             
             if (userBalance < cryptoAmount) {
                 return res.status(400).json(standardResponse(
@@ -419,7 +417,6 @@ export const withdrawToMpesa = async (req: Request, res: Response, next: NextFun
             const platformWallets = await initializePlatformWallets();
             
             // Transfer tokens from user to platform wallet
-            console.log("Operation diagnostic");
             const tokenTransferResult = await sendTokenFromUser(
                 platformWallets.main.address, 
                 cryptoAmount,
@@ -492,7 +489,6 @@ export const withdrawToMpesa = async (req: Request, res: Response, next: NextFun
                     recipientAddress: phone,
                     explorerUrl: `https://arbiscan.io/tx/${escrow.transactionId}`
                 });
-                console.log("Operation diagnostic");
             } catch (smsError) {
                 console.error("❌ Failed to send SMS notification:", smsError);
                 // Don't fail the transaction if SMS fails
@@ -766,7 +762,6 @@ const chain = String(req.params.chain);
                 tokenType as TokenSymbol
             );
         } catch (error) {
-            console.error("Operation diagnostic");
             platformBalance = 0;
         }
 
@@ -797,7 +792,6 @@ const chain = String(req.params.chain);
                         });
                     }
                 } catch (err) {
-                    console.error("Operation diagnostic");
                 }
             }
         }
@@ -882,7 +876,6 @@ export const getMultiChainLiquidityOverview = async (req: Request, res: Response
                 });
 
             } catch (error) {
-                console.error("Operation diagnostic");
                 liquidityOverview.push({
                     chain,
                     chainId: config[chain]?.chainId || 0,
@@ -989,7 +982,6 @@ export const buyCrypto = async (req: Request, res: Response, next: NextFunction)
         const conversionRate = await getConversionRateWithCaching(tokenType);
         const cryptoAmountNum = mpesaAmount / conversionRate;
         
-        console.log("Operation diagnostic");
         
         // Step 3: Pre-check platform balance before proceeding
         const platformWallets = await initializePlatformWallets();
@@ -1002,7 +994,6 @@ export const buyCrypto = async (req: Request, res: Response, next: NextFunction)
                 tokenType as TokenSymbol
             );
             
-            console.log("Operation diagnostic");
             
             // Validate if platform has enough balance to fulfill this request
             if (platformBalance < cryptoAmountNum) {
@@ -1076,7 +1067,6 @@ export const buyCrypto = async (req: Request, res: Response, next: NextFunction)
         
         // Save the escrow record to reserve the funds
         await escrow.save();
-        console.log("Operation diagnostic");
 
         // Create a descriptive message for MPESA
         const mpesaDescription = `NexusPay: Buy ${cryptoAmountNum.toFixed(6)} ${tokenType} on ${chain}`;
@@ -1178,7 +1168,6 @@ export const buyCrypto = async (req: Request, res: Response, next: NextFunction)
             escrow.mpesaTransactionId = checkoutRequestId;
             await escrow.save();
             
-            console.log("Operation diagnostic");
             
             // If query response exists and has non-zero result code, handle error
             if (queryResponse && typeof queryResponse === 'object' && 'ResultCode' in queryResponse && queryResponse.ResultCode !== "0") {
@@ -1337,7 +1326,6 @@ export const buyCrypto = async (req: Request, res: Response, next: NextFunction)
             ));
         } catch (mpesaError: any) {
             // Handle MPESA API errors
-            console.error("Operation diagnostic");
             
             // Check if it's a special case where the error might be temporary or the transaction is still processing
             if (mpesaError.response?.data?.errorCode === "500.001.1001" && 
@@ -1436,7 +1424,6 @@ function logProminentWebhookReceived(req: Request) {
     console.log("REQUEST HEADERS:");
     console.log(JSON.stringify(req.headers, null, 2));
     console.log("\nREQUEST BODY:");
-    console.log("Operation diagnostic");
     console.log(separator);
 }
 
@@ -1494,21 +1481,18 @@ async function processSTKCallback(callbackData: any) {
         const callbackId = randomUUID().slice(0, 8); // For tracking this specific callback processing
         
         if (!stkCallback) {
-            console.error("Operation diagnostic");
             return;
         }
         
         const checkoutRequestID = stkCallback.CheckoutRequestID;
         const resultCode = parseInt(stkCallback.ResultCode, 10);
         
-        console.log("Operation diagnostic");
         
         // Find the corresponding escrow transaction with more robust lookup
         // First try direct match on mpesaTransactionId
         let escrow = await Escrow.findOne({ mpesaTransactionId: checkoutRequestID });
         
         if (!escrow) {
-            console.error("Operation diagnostic");
             return;
         }
         
@@ -1521,7 +1505,6 @@ async function processSTKCallback(callbackData: any) {
         
         // Detailed logging for traceability
         console.log(`\n🔄 [CB:${callbackId}] Processing M-Pesa callback for transaction: ${escrow.transactionId}`);
-        console.log("Operation diagnostic");
         console.log(`- Result Code: ${resultCode}`);
         console.log(`- Current Status: ${escrow.status}`);
         console.log(`- Is Direct Buy: ${isDirectBuy}`);
@@ -1635,8 +1618,6 @@ async function processSTKCallback(callbackData: any) {
                     
                     console.log(`✅ [CB:${callbackId}] Crypto transfer completed successfully:`);
                     console.log(`- Transaction Hash: ${transferResult.transactionHash}`);
-                    console.log("Operation diagnostic");
-                    console.log("Operation diagnostic");
                     console.log(`- Explorer: ${explorerUrl}`);
                     
                 } catch (error: any) {
@@ -1806,7 +1787,6 @@ async function processB2CCallback(callbackData: any) {
                                 ? `https://explorer.celo.org/tx/${escrow.cryptoTransactionHash}`
                                 : `https://polygonscan.com/tx/${escrow.cryptoTransactionHash}`
                     });
-                    console.log("Operation diagnostic");
                 }
             } catch (smsError) {
                 console.error("❌ Failed to send completion SMS:", smsError);
@@ -1823,7 +1803,6 @@ async function processB2CCallback(callbackData: any) {
             // Get the user
             const user = await User.findById(escrow.userId);
             if (!user) {
-                console.error("Operation diagnostic");
                 return;
             }
             
@@ -1963,7 +1942,6 @@ async function processB2BCallback(callbackData: any) {
                 
                 const user = await User.findById(escrow.userId);
                 if (!user) {
-                    console.error("Operation diagnostic");
                     return;
                 }
                 
@@ -2088,9 +2066,7 @@ export const getTransactionStatus = async (req: Request, res: Response, next: Ne
         console.log(`Transaction Status Check: ${transactionId}`);
         console.log(`- Type: ${escrow.type}`);
         console.log(`- Status: ${escrow.status}`);
-        console.log("Operation diagnostic");
         console.log(`- Fiat: ${escrow.amount} KES (≈ $${cryptoAmount} USD)`);
-        console.log("Operation diagnostic");
         
         // Prepare response based on transaction type and status
         const response = {
@@ -2170,7 +2146,18 @@ export const withdrawFeesToMainWallet = async (req: Request, res: Response, next
             ));
         }
         
-        const { amount, chainName } = req.body;
+        const { amount } = req.body;
+
+        // Fee sweeps only run on transfer-capable chains; reject dormant ones before any RPC.
+        const chain = resolveFeeChain(req.body.chain ?? req.body.chainName);
+        if (!chain) {
+            return res.status(400).json(standardResponse(
+                false,
+                "Unsupported fee chain",
+                null,
+                { code: "INVALID_CHAIN", message: `Fee withdrawals are only supported on ${FEE_CHAINS.join(', ')}` }
+            ));
+        }
         
         // If amount is provided, parse it
         let parsedAmount: number | null = null;
@@ -2185,9 +2172,6 @@ export const withdrawFeesToMainWallet = async (req: Request, res: Response, next
                 ));
             }
         }
-        
-        // Use specified chain or default to celo
-        const chain = chainName || 'celo';
         
         // Withdraw fees
         const result = await withdrawFees(parsedAmount, chain);
@@ -3229,12 +3213,10 @@ export const payWithCrypto = async (req: Request, res: Response, next: NextFunct
 
         await escrow.save();
         
-        console.log("Operation diagnostic");
 
         // 🔄 ATOMIC TRANSACTION: Step 1 - Transfer crypto from user to platform
         let cryptoTransferResult;
         try {
-            console.log("Operation diagnostic");
             
             cryptoTransferResult = await sendTokenFromUser(
                 platformWallets.main.address,
@@ -3425,7 +3407,6 @@ export const initiatePaybillPayment = async (
         const password = Buffer.from(`${config.MPESA_SHORTCODE}${config.MPESA_PASSKEY}${timestamp}`).toString('base64');
         
         console.log(`🔐 [PAYBILL] Using shortcode: ${config.MPESA_SHORTCODE}`);
-        console.log("Operation diagnostic");
         
         const stkPushBody = {
             BusinessShortCode: config.MPESA_SHORTCODE,
@@ -3453,11 +3434,9 @@ export const initiatePaybillPayment = async (
             }
         );
 
-        console.log("Operation diagnostic");
         return response.data;
         
     } catch (error: any) {
-        console.error("Operation diagnostic");
         throw error;
     }
 };
@@ -3484,7 +3463,6 @@ export const initiateTillPayment = async (
         const password = Buffer.from(`${config.MPESA_SHORTCODE}${config.MPESA_PASSKEY}${timestamp}`).toString('base64');
         
         console.log(`🔐 [TILL] Using shortcode: ${config.MPESA_SHORTCODE}`);
-        console.log("Operation diagnostic");
         
         const stkPushBody = {
             BusinessShortCode: config.MPESA_SHORTCODE,
@@ -3512,11 +3490,9 @@ export const initiateTillPayment = async (
             }
         );
 
-        console.log("Operation diagnostic");
         return response.data;
         
     } catch (error: any) {
-        console.error("Operation diagnostic");
         throw error;
     }
 };

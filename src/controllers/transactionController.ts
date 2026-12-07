@@ -3,15 +3,37 @@ import mongoose from 'mongoose';
 import { Escrow } from '../models/escrowModel';
 import { BotTransfer } from '../models/botTransfer';
 import { reconcileBotTransfer } from '../services/botchainTransfers';
+import { TonTransfer } from '../models/tonTransfer';
+import { reconcileTonTransfer } from '../services/tonTransfers';
+import { getTonConfig } from '../config/ton';
 import { getBotConfig } from '../config/botchain';
 import { standardResponse, handleError } from '../services/utils';
-import { getConversionRateWithCaching, getRateQuote, getUsdRate } from '../services/rates';
+import { getConversionRateWithCaching, getRateQuote, getUsdRate, type RateQuote } from '../services/rates';
 import { getTransactionDirection } from '../services/transactionDirection';
 import { getWalletBalance } from '../services/platformWallet';
-import { redis } from '../utils/redis';
+import { fetchOnChainTransfers, type OnChainTransfer } from '../services/onChainHistory';
+import { ChainTransfer } from '../models/chainTransfer';
+import { fetchChainActivity, type ChainActivity } from '../services/chainHistory';
+import { resolveStellarAccount } from '../services/stellarWallet';
+import { resolveSolanaAccount } from '../services/solanaWallet';
+import { reconcileStellarTransfer } from '../services/stellarTransfers';
+import { reconcileSolanaTransfer } from '../services/solanaTransfers';
+import { getStellarConfig } from '../config/stellar';
+import { getSolanaConfig } from '../config/solana';
+import { findChainAsset } from '../config/chainAssets';
+import { redis, isRedisConnected } from '../utils/redis';
+import { ensureRedisReady } from '../config/redis';
+import { memHistoryCached, memHistoryStore } from '../utils/txHistoryCache';
 
-// Cache utility functions
+// Cache utility functions — the in-memory history snapshot already mirrors
+// these, so when Redis is down (or still booting) we skip the command instead
+// of paying the ~2s reconnect wait per request; one kick starts the connection
+// in the background so later requests find it warm again.
 const getCachedData = async (key: string): Promise<any> => {
+    if (!isRedisConnected()) {
+        void ensureRedisReady().catch(() => undefined);
+        return null;
+    }
     try {
         const cached = await redis.get(key);
         return cached ? JSON.parse(cached) : null;
@@ -22,12 +44,35 @@ const getCachedData = async (key: string): Promise<any> => {
 };
 
 const setCachedData = async (key: string, data: any, ttlSeconds: number): Promise<void> => {
+    if (!isRedisConnected()) return;
     try {
         await redis.setex(key, ttlSeconds, JSON.stringify(data));
     } catch (error) {
         console.error('Error setting cached data:', error);
     }
 };
+
+/**
+ * Resolve `promise` with `fallback` once `deadlineAt` passes. History merge
+ * phases (quote lookups, BOT reconcile, on-chain mapping) run under one request
+ * budget: a slow provider must degrade the row's values or freshness, never
+ * push the whole response past the client's timeout.
+ */
+function raceToDeadline<T>(promise: Promise<T>, fallback: T, deadlineAt?: number): Promise<T> {
+    if (!deadlineAt) return promise;
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) {
+        promise.catch(() => undefined);
+        return Promise.resolve(fallback);
+    }
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(fallback), remaining);
+        promise.then(
+            (value) => { clearTimeout(timer); resolve(value); },
+            (error) => { clearTimeout(timer); reject(error); },
+        );
+    });
+}
 
 /**
  * Enhanced transaction status validation and correction
@@ -103,7 +148,7 @@ async function validateAndCorrectTransactionStatus(tx: any): Promise<any> {
  * Map a BOT transfer record into the same enhanced-history shape as legacy transactions
  * so every chain renders through one shared list.
  */
-async function mapBotTransaction(record: any) {
+async function mapBotTransaction(record: any, deadlineAt?: number) {
   const network = getBotConfig(record.network);
   const status = record.status === 'confirmed' ? 'completed' : record.status === 'failed' ? 'failed' : 'pending';
   const type = record.merchantId ? 'crypto_to_till' : 'token_transfer';
@@ -120,18 +165,20 @@ async function mapBotTransaction(record: any) {
   if (isStable) {
     usdValue = amount;
     try {
-      kesRate = await getConversionRateWithCaching('USDT');
+      kesRate = await raceToDeadline(getConversionRateWithCaching('USDT'), 0, deadlineAt);
       kesValue = amount * kesRate;
     } catch { /* Values stay zero when no rate is available; the status remains honest. */ }
   } else if (symbol === 'BOT') {
     try {
-      const usdRate = await getUsdRate('BOT');
+      const usdRate = await raceToDeadline(getUsdRate('BOT'), 0, deadlineAt);
       if (usdRate > 0) usdValue = amount * usdRate;
     } catch { /* Unpriced below when the quote provider is unavailable. */ }
     try {
-      const quote = await getRateQuote('BOT');
-      kesRate = quote.rate;
-      kesValue = amount * kesRate;
+      const quote = await raceToDeadline<RateQuote | null>(getRateQuote('BOT'), null, deadlineAt);
+      if (quote) {
+        kesRate = quote.rate;
+        kesValue = amount * kesRate;
+      }
     } catch { /* Unpriced below when the quote provider is unavailable. */ }
   }
   const usdPriced = isStable ? amount > 0 : usdValue > 0;
@@ -198,6 +245,371 @@ async function mapBotTransaction(record: any) {
 }
 
 /**
+ * Map a TON transfer record into the same enhanced-history shape as legacy
+ * transactions so every chain renders through one shared list.
+ */
+async function mapTonTransaction(record: any, deadlineAt?: number) {
+  const network = getTonConfig(record.network);
+  const status = record.status === 'confirmed' ? 'completed' : record.status === 'failed' ? 'failed' : 'pending';
+  const type = record.merchantId ? 'crypto_to_till' : 'token_transfer';
+  const amount = Number(record.amount);
+  const symbol = record.token || 'TON';
+  const decimals = symbol === 'USDT' ? 6 : 9;
+  const isStable = symbol === 'USDT';
+  let usdValue = 0;
+  let kesValue = 0;
+  let kesRate = 0;
+  if (isStable) {
+    usdValue = amount;
+    try {
+      kesRate = await raceToDeadline(getConversionRateWithCaching('USDT'), 0, deadlineAt);
+      kesValue = amount * kesRate;
+    } catch { /* Values stay zero when no rate is available. */ }
+  } else {
+    try {
+      const usdRate = await raceToDeadline(getUsdRate('TON'), 0, deadlineAt);
+      if (usdRate > 0) usdValue = amount * usdRate;
+    } catch { /* Unpriced below when the quote provider is unavailable. */ }
+    try {
+      const quote = await raceToDeadline<RateQuote | null>(getRateQuote('TON'), null, deadlineAt);
+      if (quote) {
+        kesRate = quote.rate;
+        kesValue = amount * kesRate;
+      }
+    } catch { /* Unpriced below. */ }
+  }
+  const usdPriced = isStable ? amount > 0 : usdValue > 0;
+  const kesPriced = isStable ? amount > 0 : kesValue > 0;
+  const createdAt = record.createdAt;
+  const completedAt = status === 'completed' ? (record.completedAt || record.updatedAt || createdAt) : null;
+  const ageMinutes = Math.floor((Date.now() - new Date(createdAt).getTime()) / (1000 * 60));
+  const processingTimeSeconds = completedAt ? Math.floor((new Date(completedAt).getTime() - new Date(createdAt).getTime()) / 1000) : null;
+  const txHash = record.transactionHash || null;
+  const explorerUrl = txHash ? `${network.explorer}/tx/${txHash}` : null;
+  const incoming = record.direction === 'incoming';
+  const summary = status === 'failed'
+    ? `Failed: ${amount} ${symbol} on ${network.name}`
+    : `${incoming ? 'Received' : record.merchantId ? 'Merchant payment' : 'Sent'} ${amount} ${symbol} on ${network.name}`;
+  return {
+    id: String(record._id),
+    type,
+    status,
+    direction: getTransactionDirection(type, record.direction),
+    token: { symbol, name: getTokenName(symbol), amount, decimals },
+    values: {
+      fiat: { amount: 0, currency: 'KES', formatted: '—' },
+      usd: { amount: usdValue, formatted: usdPriced ? `$${usdValue.toFixed(2)}` : 'Price unavailable', rate: amount ? usdValue / amount : 0 },
+      kes: { amount: kesValue, formatted: kesPriced ? `KES ${Math.round(kesValue).toLocaleString()}` : 'Price unavailable', rate: kesRate }
+    },
+    blockchain: {
+      chain: record.network === 'testnet' ? 'ton-testnet' : 'ton',
+      network: network.name,
+      txHash,
+      explorerUrl,
+      explorerName: 'TON Explorer'
+    },
+    portfolio: {
+      impact: getPortfolioImpact(type, status),
+      direction: getPortfolioImpact(type, status) === 'positive' ? '+' : getPortfolioImpact(type, status) === 'negative' ? '-' : '=',
+      description: getPortfolioDescription(type, status)
+    },
+    timing: {
+      createdAt,
+      completedAt,
+      processingTimeSeconds,
+      ageMinutes,
+      formatted: {
+        created: new Date(createdAt).toLocaleString(),
+        completed: completedAt ? new Date(completedAt).toLocaleString() : null
+      }
+    },
+    references: {
+      transactionId: String(record._id),
+      recipient: record.recipient || null,
+      recipientAddress: record.recipient || null,
+      recipientPhone: null,
+      recipientEmail: null,
+      retryCount: 0
+    },
+    dashboard: {
+      priority: getTransactionPriority(status, ageMinutes),
+      category: getTransactionCategory(type),
+      statusColor: getStatusColor(status),
+      icon: getTransactionIcon(type),
+      summary
+    }
+  };
+}
+
+/**
+ * Shared mapper for Stellar/Solana rows. App transfers and chain-read activity
+ * both land in the same enhanced-history shape as Escrow/BOT rows.
+ */
+async function mapChainRow(
+  row: {
+    id: string;
+    chain: 'stellar' | 'solana';
+    network: string;
+    txHash: string | null;
+    direction: 'incoming' | 'outgoing';
+    symbol: string;
+    amount: number;
+    createdAt: Date;
+    from: string;
+    to: string;
+    status: string;
+  },
+  deadlineAt?: number,
+) {
+  const config = row.chain === 'stellar' ? getStellarConfig(row.network) : getSolanaConfig(row.network);
+  const incoming = row.direction === 'incoming';
+  const type = incoming ? 'deposit' : 'token_transfer';
+  const status = row.status === 'confirmed' || row.status === 'completed'
+    ? 'completed'
+    : row.status === 'failed'
+      ? 'failed'
+      : 'pending';
+  const asset = findChainAsset(row.chain, row.network, row.symbol);
+  const decimals = asset?.decimals ?? (row.chain === 'stellar' ? 7 : 9);
+  const isStable = ['USDC', 'USDT', 'DAI'].includes(row.symbol);
+  let usdValue = 0;
+  let kesValue = 0;
+  let kesRate = 0;
+  if (isStable) {
+    usdValue = row.amount;
+    try {
+      kesRate = await raceToDeadline(getConversionRateWithCaching(row.symbol), 0, deadlineAt);
+      kesValue = row.amount * kesRate;
+    } catch { /* Leave unpriced rather than inventing a KES value. */ }
+  } else {
+    try {
+      const usdRate = await raceToDeadline(getUsdRate(row.symbol), 0, deadlineAt);
+      if (usdRate > 0) usdValue = row.amount * usdRate;
+    } catch { /* Unpriced below. */ }
+    try {
+      kesRate = await raceToDeadline(getConversionRateWithCaching(row.symbol), 0, deadlineAt);
+      kesValue = row.amount * kesRate;
+    } catch { /* Unpriced below. */ }
+  }
+  const usdPriced = isStable ? row.amount > 0 : usdValue > 0;
+  const kesPriced = isStable ? row.amount > 0 : kesValue > 0;
+  const completedAt = status === 'completed' ? row.createdAt : null;
+  const ageMinutes = Math.floor((Date.now() - new Date(row.createdAt).getTime()) / (1000 * 60));
+  const cluster = row.chain === 'solana' ? getSolanaConfig(row.network).cluster : '';
+  const explorerUrl = row.txHash
+    ? `${config.explorer}/tx/${row.txHash}${cluster}`
+    : null;
+  const counterparty = incoming ? row.from : row.to;
+  const summary = status === 'failed'
+    ? `Failed: ${row.amount} ${row.symbol} on ${config.name}`
+    : `${incoming ? 'Received' : 'Sent'} ${row.amount} ${row.symbol} on ${config.name}`;
+
+  return {
+    id: row.id,
+    type,
+    status,
+    direction: getTransactionDirection(type, row.direction),
+    token: {
+      symbol: row.symbol,
+      name: asset?.name || getTokenName(row.symbol),
+      amount: row.amount,
+      decimals,
+    },
+    values: {
+      fiat: { amount: 0, currency: 'KES', formatted: '—' },
+      usd: {
+        amount: usdValue,
+        formatted: usdPriced ? `$${usdValue.toFixed(2)}` : 'Price unavailable',
+        rate: row.amount ? usdValue / row.amount : 0,
+      },
+      kes: {
+        amount: kesValue,
+        formatted: kesPriced ? `KES ${Math.round(kesValue).toLocaleString()}` : 'Price unavailable',
+        rate: kesRate,
+      },
+    },
+    blockchain: {
+      chain: row.network === 'testnet' ? `${row.chain}-testnet` : row.chain,
+      network: config.name,
+      txHash: row.txHash,
+      explorerUrl,
+      explorerName: row.chain === 'stellar' ? 'Stellar Expert' : 'Solana Explorer',
+    },
+    portfolio: {
+      impact: getPortfolioImpact(type, status),
+      direction:
+        getPortfolioImpact(type, status) === 'positive'
+          ? '+'
+          : getPortfolioImpact(type, status) === 'negative'
+            ? '-'
+            : '=',
+      description: getPortfolioDescription(type, status),
+    },
+    timing: {
+      createdAt: row.createdAt,
+      completedAt,
+      processingTimeSeconds: null,
+      ageMinutes,
+      formatted: {
+        created: new Date(row.createdAt).toLocaleString(),
+        completed: completedAt ? new Date(completedAt).toLocaleString() : null,
+      },
+    },
+    references: {
+      transactionId: row.id,
+      recipient: counterparty,
+      recipientAddress: counterparty,
+      recipientPhone: null,
+      recipientEmail: null,
+      retryCount: 0,
+    },
+    dashboard: {
+      priority: getTransactionPriority(status, ageMinutes),
+      category: getTransactionCategory(type),
+      statusColor: getStatusColor(status),
+      icon: getTransactionIcon(type),
+      summary,
+    },
+  };
+}
+
+/** A Stellar/Solana payment recorded by the app itself. */
+function mapChainTransfer(record: any, deadlineAt?: number) {
+  return mapChainRow(
+    {
+      id: `chain:${String(record._id)}`,
+      chain: record.chain,
+      network: record.network,
+      txHash: record.transactionHash || null,
+      direction: record.direction === 'incoming' ? 'incoming' : 'outgoing',
+      symbol: String(record.token || '').toUpperCase(),
+      amount: Number(record.amount) || 0,
+      createdAt: record.createdAt,
+      from: String(record.sender || ''),
+      to: String(record.recipient || ''),
+      status: record.status,
+    },
+    deadlineAt,
+  );
+}
+
+/** A transfer spotted directly on the Stellar/Solana ledger. */
+function mapChainActivity(activity: ChainActivity, deadlineAt?: number) {
+  return mapChainRow(
+    {
+      id: `chain:${activity.chain}:${activity.network}:${activity.txHash}:${activity.tokenSymbol}:${activity.direction}`,
+      chain: activity.chain,
+      network: activity.network,
+      txHash: activity.txHash,
+      direction: activity.direction,
+      symbol: activity.tokenSymbol,
+      amount: activity.amount,
+      createdAt: activity.createdAt,
+      from: activity.fromAddress,
+      to: activity.toAddress,
+      status: 'confirmed',
+    },
+    deadlineAt,
+  );
+}
+
+/**
+ * Map an on-chain transfer (native or ERC-20, any direction) into the shared
+ * enhanced-history shape so external deposits and wallet-to-wallet moves show
+ * up beside app sends without an Escrow row.
+ */
+async function mapOnChainTransaction(transfer: OnChainTransfer, deadlineAt?: number) {
+  const { chain, txHash, direction, tokenSymbol, amount, createdAt } = transfer;
+  const type = direction === 'incoming' ? 'deposit' : 'token_transfer';
+  let usdValue = 0;
+  let kesValue = 0;
+  let kesRate = 0;
+  try {
+    kesRate = await raceToDeadline(getConversionRateWithCaching(tokenSymbol), 0, deadlineAt);
+    kesValue = amount * kesRate;
+  } catch { /* Leave zero when no live quote exists — never invent a price. */ }
+  try {
+    const usdRate = await raceToDeadline(getUsdRate(tokenSymbol), 0, deadlineAt);
+    if (usdRate > 0) usdValue = amount * usdRate;
+  } catch { /* USD stays 0 when the quote provider is unavailable. */ }
+  const ageMinutes = Math.floor((Date.now() - createdAt.getTime()) / (1000 * 60));
+  const status = 'completed';
+  const networkName = getNetworkDisplayName(chain);
+  const explorerUrl = generateExplorerUrl(chain, txHash);
+  const summary = direction === 'incoming'
+    ? `Received ${amount} ${tokenSymbol} on ${networkName}`
+    : `Sent ${amount} ${tokenSymbol} on ${networkName}`;
+  // Direction is explicit for on-chain rows: the type alone cannot tell an
+  // external deposit from an app send (both can be token_transfer).
+  const impact: 'positive' | 'negative' | 'neutral' =
+    direction === 'incoming' ? 'positive' : 'negative';
+  return {
+    id: `onchain:${chain}:${txHash}:${transfer.contractAddress || 'native'}:${direction}`,
+    type,
+    status,
+    direction: getTransactionDirection(type, direction),
+    token: {
+      symbol: tokenSymbol,
+      name: getTokenName(tokenSymbol),
+      amount,
+      decimals: getTokenDecimals(tokenSymbol),
+    },
+    values: {
+      fiat: { amount: 0, currency: 'KES', formatted: '—' },
+      usd: {
+        amount: usdValue,
+        formatted: usdValue > 0 ? `$${usdValue.toFixed(2)}` : 'Price unavailable',
+        rate: amount ? usdValue / amount : 0,
+      },
+      kes: {
+        amount: kesValue,
+        formatted: kesValue > 0 ? `KES ${Math.round(kesValue).toLocaleString()}` : 'Price unavailable',
+        rate: kesRate,
+      },
+    },
+    blockchain: {
+      chain,
+      network: networkName,
+      txHash,
+      explorerUrl,
+      explorerName: getExplorerName(chain),
+    },
+    portfolio: {
+      impact,
+      direction: impact === 'positive' ? '+' : impact === 'negative' ? '-' : '=',
+      description: impact === 'positive'
+        ? 'Added crypto to your portfolio'
+        : 'Sent crypto from your portfolio',
+    },
+    timing: {
+      createdAt,
+      completedAt: createdAt,
+      processingTimeSeconds: null,
+      ageMinutes,
+      formatted: {
+        created: createdAt.toLocaleString(),
+        completed: createdAt.toLocaleString(),
+      },
+    },
+    references: {
+      transactionId: `onchain:${txHash}`,
+      recipient: direction === 'outgoing' ? transfer.toAddress : null,
+      recipientAddress: direction === 'outgoing' ? transfer.toAddress : transfer.fromAddress,
+      recipientPhone: null,
+      recipientEmail: null,
+      retryCount: 0,
+    },
+    dashboard: {
+      priority: getTransactionPriority(status, ageMinutes),
+      category: getTransactionCategory(type),
+      statusColor: getStatusColor(status),
+      icon: getTransactionIcon(type),
+      summary,
+    },
+  };
+}
+
+/**
  * Enhanced transaction history for authenticated user with comprehensive details
  */
 export const getTransactionHistory = async (req: Request, res: Response) => {
@@ -222,10 +634,10 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
     // Create cache key based on query parameters
     const cacheKey = `tx_history:${userId}:${page}:${limit}:${JSON.stringify(req.query)}`;
     
-    // Check cache first (2 minute cache for transaction history)
-    const cachedHistory = await getCachedData(cacheKey);
+    // Check cache first (2 minute cache for transaction history). The
+    // in-memory snapshot leads so a Redis outage costs nothing.
+    const cachedHistory = memHistoryCached(cacheKey) ?? await getCachedData(cacheKey);
     if (cachedHistory) {
-      console.log("Operation diagnostic");
       return res.json(standardResponse(
         true,
         'Enhanced transaction history retrieved successfully (cached)',
@@ -237,7 +649,37 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
       ));
     }
 
-    console.log("Operation diagnostic");
+
+    const walletAddress = (req.user as any)?.walletAddress;
+    // Merge phases are fail-open by design; the deadline keeps a slow Alchemy
+    // sweep or flaky BOT RPC from pushing the whole request past the client
+    // timeout. The sweep starts now so it overlaps the Mongo/rate work below.
+    const mergeDeadline = Date.now() + 7000;
+    // Warm provider caches for the symbols most likely to appear on this page
+    // so chain/escrow rows resolve prices instantly instead of racing the
+    // merge deadline and degrading to "Price unavailable".
+    const commonSymbols = ['USDC', 'USDT', 'XLM', 'SOL', 'TON', 'BOT', 'ETH', 'BTC', 'ARB', 'DAI'];
+    const commonWarmDeadline = Date.now() + 3000;
+    void Promise.all(commonSymbols.map(async (symbol) => {
+      try { await raceToDeadline(getUsdRate(symbol), 0, commonWarmDeadline); } catch { /* best-effort */ }
+      try { await raceToDeadline(getConversionRateWithCaching(symbol), 0, commonWarmDeadline); } catch { /* best-effort */ }
+    }));
+    const onchainPromise: Promise<OnChainTransfer[]> = walletAddress && /^0x[a-f0-9]{40}$/i.test(String(walletAddress))
+      ? fetchOnChainTransfers(String(walletAddress)).catch(() => [])
+      : Promise.resolve([]);
+    // Stellar/Solana have their own wallet keys, so their ledger activity is
+    // read separately. Testnet stays in the list while faucet testing is on.
+    const chainActivityPromise: Promise<ChainActivity[]> = (async () => {
+      try {
+        return await fetchChainActivity({
+          stellar: async (network) => (await resolveStellarAccount(req.user, network)).address,
+          solana: async (network) => (await resolveSolanaAccount(req.user, network)).address,
+          includeTestnet: process.env.TESTNET_FAUCET_BALANCES === 'true' || (process.env.NODE_ENV !== 'production' && process.env.TESTNET_FAUCET_BALANCES !== 'false'),
+        });
+      } catch {
+        return [];
+      }
+    })();
 
     // Optional filters
     const { status, type, chain, tokenType, dateFrom, dateTo } = req.query;
@@ -285,7 +727,32 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
       .skip(skip)
       .limit(limit);
 
-    console.log("Operation diagnostic");
+
+    // One quote per distinct symbol for the page: per-row lookups herd the
+    // provider on a cold cache and repeat the unsupported-asset warning. The
+    // warm-up gets 3s of the request budget; late quotes simply arrive on the
+    // next poll (rows fall back to the placeholder rate meanwhile).
+    const rateBySymbol = new Map<string, number>();
+    const usdRateBySymbol = new Map<string, number>();
+    const pageSymbols = [...new Set<string>(transactions.map((tx: any) => {
+      const meta = tx.metadata || {};
+      return String(meta.tokenType || meta.tokenSymbol || tx.tokenType || 'USDC').toUpperCase();
+    }))];
+    const rateWarmDeadline = Date.now() + 3000;
+    await Promise.all(pageSymbols.map(async (symbol) => {
+      try {
+        const rate = await raceToDeadline(getConversionRateWithCaching(symbol), 0, rateWarmDeadline);
+        if (rate > 0) rateBySymbol.set(symbol, rate);
+      } catch (error) {
+        console.warn(`Failed to get conversion rates: ${error}`);
+      }
+      try {
+        const usdRate = await raceToDeadline(getUsdRate(symbol), 0, rateWarmDeadline);
+        if (usdRate > 0) usdRateBySymbol.set(symbol, usdRate);
+      } catch (error) {
+        console.warn(`Failed to get USD rates: ${error}`);
+      }
+    }));
 
     // Enhanced formatting for response with comprehensive details and status validation
     const enhancedTransactions = await Promise.all(
@@ -298,28 +765,17 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
         const chainName = metadata.chain || validatedTx.chain || 'arbitrum';
         const cryptoAmount = typeof validatedTx.cryptoAmount === 'string' ? parseFloat(validatedTx.cryptoAmount) : validatedTx.cryptoAmount;
         
-        // Get current conversion rates for real-time valuation
-        let currentUsdcRate = 0;
-        let currentTokenRate = 0;
-        try {
-          currentUsdcRate = await getConversionRateWithCaching('USDC');
-          if (tokenSymbol !== 'USDC') {
-            currentTokenRate = await getConversionRateWithCaching(tokenSymbol);
-          } else {
-            currentTokenRate = currentUsdcRate;
-          }
-        } catch (error) {
-          console.warn(`Failed to get conversion rates: ${error}`);
-          currentUsdcRate = 133.5; // Fallback rate
-          currentTokenRate = tokenSymbol === 'USDC' ? 133.5 : 133.5;
-        }
+        // Page-level quote for the symbol; missing entries fall back like the
+        // per-row catch did before (133.5 KES placeholder).
+        const currentTokenRate = rateBySymbol.get(String(tokenSymbol).toUpperCase()) ?? 133.5;
 
-        // Calculate USD value (assuming USDC is 1:1 with USD)
-        const usdValue = tokenSymbol === 'USDC' ? cryptoAmount : 
-                        tokenSymbol === 'USDT' ? cryptoAmount :
-                        // For other tokens, use a more sophisticated calculation
-                        cryptoAmount * (tokenSymbol === 'BTC' ? 50000 : 
-                                      tokenSymbol === 'ETH' ? 3000 : 1);
+        // Calculate USD value: stablecoins are 1:1, other tokens use the
+        // warmed USD rate (falling back to a sane default for the majors).
+        const warmedUsdRate = usdRateBySymbol.get(String(tokenSymbol).toUpperCase());
+        const fallbackUsdRate = tokenSymbol === 'BTC' ? 50000 : tokenSymbol === 'ETH' ? 3000 : tokenSymbol === 'SOL' ? 150 : tokenSymbol === 'XLM' ? 0.1 : tokenSymbol === 'TON' ? 5 : 0;
+        const usdValue = tokenSymbol === 'USDC' || tokenSymbol === 'USDT'
+          ? cryptoAmount
+          : cryptoAmount * (warmedUsdRate || fallbackUsdRate || 1);
 
         // Calculate KES value using current rates
         const kesValue = cryptoAmount * currentTokenRate;
@@ -338,7 +794,6 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
 
         // Enhanced transaction logging
         if (validatedTx.cryptoTransactionHash) {
-          console.log("Operation diagnostic");
           console.log(`- USD Value: $${usdValue.toFixed(2)}`);
           console.log(`- KES Value: KES ${kesValue.toFixed(2)}`);
           console.log(`- Status: ${validatedTx.status} - Impact: ${portfolioImpact}`);
@@ -370,8 +825,8 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
             },
             usd: {
               amount: usdValue,
-              formatted: `$${usdValue.toFixed(2)}`,
-              rate: usdValue / cryptoAmount // USD per token
+              formatted: usdValue > 0 ? `$${usdValue.toFixed(2)}` : 'Price unavailable',
+              rate: cryptoAmount ? usdValue / cryptoAmount : 0 // USD per token
             },
             kes: {
               amount: kesValue,
@@ -438,9 +893,23 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
     try {
       const botRecords = await BotTransfer.find({ userId }).sort({ createdAt: -1 }).limit(200);
       for (const record of botRecords) {
-        try { await reconcileBotTransfer(record); } catch { /* Preserve ambiguous records for the next poll. */ }
+        if (Date.now() > mergeDeadline) break;
+        // Reconcile stale non-terminal rows only: fresh ones were just polled
+        // (by this endpoint or the monitor), and the public BOT RPC is slow.
+        const nonTerminal = record.userOpHash && !['confirmed', 'failed'].includes(record.status);
+        if (!nonTerminal || Date.now() - new Date(record.updatedAt ?? 0).getTime() > 30_000) {
+          try {
+            // One stale reconcile reads the public BOT RPC (20s timeout); the
+            // race releases the request at the merge deadline and lets the
+            // reconcile finish in the background for the next poll.
+            await Promise.race([
+              reconcileBotTransfer(record),
+              new Promise((resolve) => setTimeout(resolve, Math.max(0, mergeDeadline - Date.now()))),
+            ]);
+          } catch { /* Preserve ambiguous records for the next poll. */ }
+        }
         try {
-          const mapped = await mapBotTransaction(record);
+          const mapped = await mapBotTransaction(record, mergeDeadline);
           if (status && mapped.status !== status) continue;
           if (chain && mapped.blockchain.chain !== chain) continue;
           if (tokenType && String(mapped.token?.symbol || '').toUpperCase() !== String(tokenType).toUpperCase()) continue;
@@ -458,9 +927,193 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
     } catch (error: any) {
       console.error('Failed to merge BOT payments into transaction history:', error.message);
     }
-    const mergedTransactions = [...botTransactions, ...enhancedTransactions]
+
+    // On-chain activity (native ETH + ERC-20 in/out) for the wallet address.
+    // Escrow only records app-initiated sends; external deposits and direct
+    // wallet moves only exist on-chain. Deduped against Escrow/BOT hashes so a
+    // successful app send never appears twice. Page 1 only, like BOT.
+    let onChainTransactions: any[] = [];
+    let onChainCount = 0;
+    try {
+      if (walletAddress) {
+        const [onChainTransfers, knownHashes] = await Promise.all([
+          raceToDeadline(onchainPromise, [] as OnChainTransfer[], mergeDeadline),
+          (async () => {
+            const hashes = new Set<string>();
+            const [escrowHashes, botHashes] = await Promise.all([
+              Escrow.find({ userId, cryptoTransactionHash: { $exists: true, $ne: null } })
+                .select('cryptoTransactionHash')
+                .limit(500)
+                .lean(),
+              BotTransfer.find({ userId, transactionHash: { $exists: true, $ne: null } })
+                .select('transactionHash')
+                .limit(500)
+                .lean(),
+            ]);
+            for (const row of escrowHashes) {
+              if (row.cryptoTransactionHash) hashes.add(String(row.cryptoTransactionHash).toLowerCase());
+            }
+            for (const row of botHashes) {
+              if (row.transactionHash) hashes.add(String(row.transactionHash).toLowerCase());
+            }
+            return hashes;
+          })(),
+        ]);
+        for (const transfer of onChainTransfers) {
+          if (knownHashes.has(transfer.txHash.toLowerCase())) continue;
+          try {
+            const mapped = await mapOnChainTransaction(transfer, mergeDeadline);
+            if (status && mapped.status !== status) continue;
+            if (chain && mapped.blockchain.chain !== chain) continue;
+            if (tokenType && String(mapped.token?.symbol || '').toUpperCase() !== String(tokenType).toUpperCase()) continue;
+            if (type && mapped.type !== type) continue;
+            if (dateFrom && new Date(mapped.timing.createdAt) < new Date(dateFrom as string)) continue;
+            if (dateTo && new Date(mapped.timing.createdAt) > new Date(dateTo as string)) continue;
+            onChainTransactions.push(mapped);
+          } catch (mapError: any) {
+            console.error(`Failed to map on-chain transfer ${transfer.txHash}:`, mapError?.message || mapError);
+          }
+        }
+        onChainCount = onChainTransactions.length;
+        if (page !== 1) onChainTransactions = [];
+      }
+    } catch (error: any) {
+      console.error('Failed to merge on-chain transfers into transaction history:', error.message);
+    }
+
+    // Stellar/Solana: app transfers recorded in the chain ledger plus activity
+    // read straight from the chain (faucet credits, external payments). Hashes
+    // already recorded by the app are skipped so a send never appears twice.
+    let chainTransactions: any[] = [];
+    let chainCount = 0;
+    try {
+      const [activity, records] = await Promise.all([
+        raceToDeadline(chainActivityPromise, [] as ChainActivity[], mergeDeadline),
+        ChainTransfer.find({ userId }).sort({ createdAt: -1 }).limit(25),
+      ]);
+      const knownHashes = new Set<string>();
+      for (const record of records) {
+        if (record.transactionHash) knownHashes.add(String(record.transactionHash).toLowerCase());
+      }
+      const matches = (mapped: any, record?: any) => {
+        if (status && mapped.status !== status) return false;
+        if (chain && mapped.blockchain.chain !== chain && record?.chain !== chain) return false;
+        if (tokenType && String(mapped.token?.symbol || '').toUpperCase() !== String(tokenType).toUpperCase()) return false;
+        if (type && mapped.type !== type) return false;
+        if (dateFrom && new Date(mapped.timing.createdAt) < new Date(dateFrom as string)) return false;
+        if (dateTo && new Date(mapped.timing.createdAt) > new Date(dateTo as string)) return false;
+        return true;
+      };
+      const appRows: any[] = [];
+      for (const record of records) {
+        // A pending row older than the monitor's poll window is reconciled once
+        // so the history does not show a stale "pending" forever.
+        const nonTerminal = record.transactionHash && !['confirmed', 'failed'].includes(record.status);
+        if (nonTerminal && Date.now() - new Date(record.updatedAt ?? 0).getTime() > 30_000) {
+          try {
+            await Promise.race([
+              record.chain === 'stellar'
+                ? reconcileStellarTransfer(record)
+                : reconcileSolanaTransfer(record),
+              new Promise((resolve) => setTimeout(resolve, Math.max(0, mergeDeadline - Date.now()))),
+            ]);
+          } catch { /* Keep the stored status for the next poll. */ }
+        }
+        try {
+          const mapped = await mapChainTransfer(record, mergeDeadline);
+          if (matches(mapped, record)) appRows.push(mapped);
+        } catch (mapError: any) {
+          console.error(`Failed to map ${record.chain} transfer ${record._id}:`, mapError?.message || mapError);
+        }
+      }
+      const ledgerRows: any[] = [];
+      for (const item of activity) {
+        if (knownHashes.has(item.txHash.toLowerCase())) continue;
+        try {
+          const mapped = await mapChainActivity(item, mergeDeadline);
+          if (matches(mapped)) ledgerRows.push(mapped);
+        } catch (mapError: any) {
+          console.error(`Failed to map ${item.chain} activity ${item.txHash}:`, mapError?.message || mapError);
+        }
+      }
+      chainTransactions = [...appRows, ...ledgerRows];
+      chainCount = chainTransactions.length;
+      if (page !== 1) chainTransactions = [];
+    } catch (error: any) {
+      console.error('Failed to merge Stellar/Solana transfers into transaction history:', error.message);
+    }
+
+    // TON transfers join the same history list so one screen shows every chain.
+    let tonTransactions: any[] = [];
+    let tonCount = 0;
+    try {
+      const tonRecords = await TonTransfer.find({ userId }).sort({ createdAt: -1 }).limit(200);
+      for (const record of tonRecords) {
+        if (Date.now() > mergeDeadline) break;
+        const nonTerminal = record.signedHash && !['confirmed', 'failed'].includes(record.status);
+        if (!nonTerminal || Date.now() - new Date(record.updatedAt ?? 0).getTime() > 30_000) {
+          try {
+            await Promise.race([
+              reconcileTonTransfer(record),
+              new Promise((resolve) => setTimeout(resolve, Math.max(0, mergeDeadline - Date.now()))),
+            ]);
+          } catch { /* Preserve ambiguous records for the next poll. */ }
+        }
+        try {
+          const mapped = await mapTonTransaction(record, mergeDeadline);
+          if (status && mapped.status !== status) continue;
+          if (chain && mapped.blockchain.chain !== chain) continue;
+          if (tokenType && String(mapped.token?.symbol || '').toUpperCase() !== String(tokenType).toUpperCase()) continue;
+          if (type && mapped.type !== type) continue;
+          if (dateFrom && new Date(mapped.timing.createdAt) < new Date(dateFrom as string)) continue;
+          if (dateTo && new Date(mapped.timing.createdAt) > new Date(dateTo as string)) continue;
+          tonTransactions.push(mapped);
+        } catch (mapError: any) {
+          console.error(`Failed to map TON transfer ${record._id}:`, mapError?.message || mapError);
+        }
+      }
+      tonCount = tonTransactions.length;
+      if (page !== 1) tonTransactions = [];
+    } catch (error: any) {
+      console.error('Failed to merge TON payments into transaction history:', error.message);
+    }
+
+    const sortedRows = [...tonTransactions, ...chainTransactions, ...botTransactions, ...onChainTransactions, ...enhancedTransactions]
       .sort((a, b) => new Date(b.timing.createdAt).getTime() - new Date(a.timing.createdAt).getTime());
-    const mergedTotal = totalTransactions + botCount;
+    // One row per id: a batched on-chain transaction emits several transfer
+    // events under the same hash/contract/direction, and append-style client
+    // merges assume unique keys. Sum the legs instead of rendering duplicate
+    // React keys or dropping a payment from the total.
+    const byId = new Map<string, any>();
+    const mergedTransactions: any[] = [];
+    for (const row of sortedRows) {
+      if (!row?.id) {
+        mergedTransactions.push(row);
+        continue;
+      }
+      const existing = byId.get(row.id);
+      if (!existing) {
+        byId.set(row.id, row);
+        mergedTransactions.push(row);
+        continue;
+      }
+      const add = Number(row?.token?.amount) || 0;
+      if (add > 0 && existing.token) {
+        const amount = (Number(existing.token.amount) || 0) + add;
+        existing.token.amount = Math.round(amount * 1e6) / 1e6;
+        const usd = Number(existing.values?.usd?.amount) + Number(row?.values?.usd?.amount || 0);
+        if (existing.values?.usd && usd > 0) {
+          existing.values.usd.amount = usd;
+          existing.values.usd.formatted = `$${usd.toFixed(2)}`;
+        }
+        const kes = Number(existing.values?.kes?.amount) + Number(row?.values?.kes?.amount || 0);
+        if (existing.values?.kes && kes > 0) {
+          existing.values.kes.amount = kes;
+          existing.values.kes.formatted = `KES ${Math.round(kes).toLocaleString()}`;
+        }
+      }
+    }
+    const mergedTotal = totalTransactions + botCount + onChainCount + chainCount + tonCount - (sortedRows.length - mergedTransactions.length);
     const mergedPages = Math.max(1, Math.ceil(mergedTotal / limit));
 
     const responseData = {
@@ -487,6 +1140,7 @@ export const getTransactionHistory = async (req: Request, res: Response) => {
 
     // Cache the result for 2 minutes
     await setCachedData(cacheKey, responseData, 120);
+    memHistoryStore(cacheKey, responseData);
 
     return res.json(standardResponse(
       true,
@@ -516,7 +1170,6 @@ export const getTransactionById = async (req: Request, res: Response) => {
     const userId = req.user._id;
     const id = String(req.params.id);
 
-    console.log("Operation diagnostic");
 
     // Find transaction that belongs to the user
     const transaction = await Escrow.findOne({
@@ -562,16 +1215,23 @@ export const getTransactionById = async (req: Request, res: Response) => {
     }
 
     // Calculate values
-    const usdValue = tokenSymbol === 'USDC' ? cryptoAmount : 
-                    tokenSymbol === 'USDT' ? cryptoAmount :
-                    cryptoAmount * (tokenSymbol === 'BTC' ? 50000 : 
-                                  tokenSymbol === 'ETH' ? 3000 : 1);
+    let currentUsdRate = 1;
+    try {
+      currentUsdRate = await getUsdRate(tokenSymbol);
+      if (!currentUsdRate) {
+        currentUsdRate = tokenSymbol === 'BTC' ? 50000 : tokenSymbol === 'ETH' ? 3000 : tokenSymbol === 'SOL' ? 150 : tokenSymbol === 'XLM' ? 0.1 : tokenSymbol === 'TON' ? 5 : tokenSymbol === 'USDC' || tokenSymbol === 'USDT' ? 1 : 0;
+      }
+    } catch {
+      currentUsdRate = tokenSymbol === 'USDC' || tokenSymbol === 'USDT' ? 1 : 0;
+    }
+    const usdValue = (tokenSymbol === 'USDC' || tokenSymbol === 'USDT')
+      ? cryptoAmount
+      : cryptoAmount * currentUsdRate;
     const kesValue = cryptoAmount * currentTokenRate;
 
     // Enhanced transaction logging for details view
     console.log(`Enhanced Transaction Details: ${id}`);
     console.log(`- Type: ${transaction.type} | Status: ${transaction.status}`);
-    console.log("Operation diagnostic");
     console.log(`- Values: $${usdValue.toFixed(2)} USD | KES ${kesValue.toFixed(2)}`);
     if (transaction.cryptoTransactionHash) {
       console.log(`- TX Hash: ${transaction.cryptoTransactionHash}`);
@@ -607,8 +1267,8 @@ export const getTransactionById = async (req: Request, res: Response) => {
         },
         usd: {
           amount: usdValue,
-          formatted: `$${usdValue.toFixed(2)}`,
-          rate: usdValue / cryptoAmount,
+          formatted: usdValue > 0 ? `$${usdValue.toFixed(2)}` : 'Price unavailable',
+          rate: cryptoAmount ? usdValue / cryptoAmount : 0,
           currentRate: tokenSymbol === 'USDC' ? 1 : (usdValue / cryptoAmount)
         },
         kes: {

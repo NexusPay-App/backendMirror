@@ -63,10 +63,17 @@ export class UserOptimizationService {
    */
   static async findOrCreateUserByGoogle(googleId: string, email: string): Promise<UserLookupResult> {
     try {
+      const normalizedEmail = String(email || '').toLowerCase();
       // Check if user exists with this Google ID
       const existingUser = await User.findOne({ googleId });
       
       if (existingUser) {
+        // Re-sync email from Google on every login so stale aliases never recur.
+        const normalizedEmail = String(email || '').toLowerCase();
+        if (normalizedEmail && existingUser.email !== normalizedEmail) {
+          const collision = await User.findOne({ email: normalizedEmail, _id: { $ne: existingUser._id } });
+          if (!collision) { existingUser.email = normalizedEmail; await existingUser.save(); }
+        }
         return {
           found: true,
           user: existingUser,
@@ -76,7 +83,7 @@ export class UserOptimizationService {
       }
       
       // Check if user exists with this email but no Google ID
-      const existingEmailUser = await User.findOne({ email });
+      const existingEmailUser = await User.findOne({ email: normalizedEmail });
       if (existingEmailUser) {
         return {
           found: true,
@@ -89,7 +96,7 @@ export class UserOptimizationService {
       // Check if email is used by any business accounts
       const existingBusinesses = await Business.find({ 
         $or: [
-          { phoneNumber: email }, // Some businesses might use email as phone
+          { phoneNumber: normalizedEmail }, // Some businesses might use email as phone
           { businessName: { $regex: email, $options: 'i' } } // Check business names
         ]
       });
@@ -139,7 +146,6 @@ export class UserOptimizationService {
       
       await newUser.save();
       
-      console.log("Operation diagnostic");
       
       return newUser;
       
@@ -169,7 +175,6 @@ export class UserOptimizationService {
       
       await user.save();
       
-      console.log("Operation diagnostic");
       
       return user;
       

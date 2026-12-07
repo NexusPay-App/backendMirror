@@ -114,15 +114,58 @@ schemas.Challenge.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 schemas.RequestContext.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 schemas.Event.index({ occurredAt: -1, _id: -1 });
 let connection: Connection | undefined;
+
+function primaryMongoUrl(): string | undefined {
+  return process.env.DEV_MONGO_URL || process.env.PROD_MONGO_URL || process.env.MONGODB_URI;
+}
+
+function securityStoreUrl(): string {
+  const primary = process.env.SECURITY_STORE_URL;
+  if (primary) return primary;
+  if (process.env.NODE_ENV === 'production')
+    throw new Error("Independent security storage is not configured");
+  // In development the security store must share the primary database so
+  // passkeys are keyed by the same user _id as the accounts table. Falling
+  // back to an isolated local database here split the two stores and made
+  // enrolled passkeys invisible (false "Secure your account" prompt).
+  const primaryDatabase = primaryMongoUrl();
+  if (!primaryDatabase)
+    throw new Error("Independent security storage is not configured");
+  return primaryDatabase;
+}
+
+async function openSecurityConnection(uri: string): Promise<Connection> {
+  const connection = mongoose.createConnection(uri, {
+    autoIndex: false,
+    serverSelectionTimeoutMS: 3000,
+    maxPoolSize: 5,
+  });
+  await connection.asPromise();
+  return connection;
+}
+
 export async function securityStore() {
-  const uri = process.env.SECURITY_STORE_URL;
-  if (!uri) throw new Error("Independent security storage is not configured");
-  if (!connection)
-    connection = mongoose.createConnection(uri, {
-      autoIndex: false,
-      serverSelectionTimeoutMS: 3000,
-      maxPoolSize: 5,
-    });
+  if (!connection) {
+    const primary = process.env.SECURITY_STORE_URL;
+    try {
+      connection = await openSecurityConnection(securityStoreUrl());
+    } catch (error) {
+      // Outside production a broken SECURITY_STORE_URL (a stale Atlas cluster,
+      // for instance) falls back to the local database once, instead of failing
+      // every audited write. Production never falls back: the independent store
+      // is a control, not an optional convenience.
+      const fallback =
+        process.env.NODE_ENV === 'production'
+          ? undefined
+          : process.env.DEV_MONGO_FALLBACK_URL || primaryMongoUrl();
+      if (!primary || !fallback || fallback === primary) throw error;
+      console.warn(
+        '[securityStore] primary store is unreachable; using the development fallback',
+        { reason: error instanceof Error ? error.name : 'Error' },
+      );
+      connection = await openSecurityConnection(fallback);
+    }
+  }
   try {
     await connection.asPromise();
   } catch (error) {

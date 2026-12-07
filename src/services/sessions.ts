@@ -7,69 +7,69 @@ import { queueSecurityNotice } from "./securityAlerts";
 import { createVerifiedSmartWallet } from "./walletProvisioning";
 
 /**
- * Runs at every authentication. Provisions a verified key/address pair when
- * the account has no wallet yet, when the stored key is missing or cannot be
- * decrypted (such accounts hold no funds and no code), or when
- * walletRecreateRequired is set. The write is race-safe: a concurrent login
- * that finished first wins and the slower one discards its result. Failures
- * never block sign-in; the condition stays and the next authentication retries.
+ * Provisions a brand-new wallet only when an account has none yet. Existing
+ * wallets are never replaced: rotating a key on authentication changes the
+ * smart-account address across every chain and strands funds at the old
+ * address, so a present walletAddress is always preserved.
  */
-async function provisionWallet(user: any, reason: "missing" | "unreadable" | "recreate"): Promise<void> {
+async function provisionWallet(user: any): Promise<void> {
   const fresh = await createVerifiedSmartWallet("arbitrum");
   const doc = await User.findById(user._id).select("+privateKey");
   if (!doc) return;
-  if (reason === "recreate" && !doc.walletRecreateRequired) return; // another login already recreated it
-  if (reason === "missing" && doc.walletAddress) return; // another login already provisioned
-  if (reason === "unreadable") {
-    let stillBroken = true;
-    if (!doc.walletRecreateRequired) {
-      try { stillBroken = !doc.privateKey; } catch { stillBroken = true; } // getter throws on undecryptable material
-    }
-    if (!stillBroken) return; // another login already rotated the key
+  // Race safety: a concurrent login may have provisioned first.
+  if (doc.walletAddress) {
+    console.info("[walletAuth] wallet already present; preserving existing address", {
+      userId: String(user._id),
+      walletAddress: doc.walletAddress,
+    });
+    user.walletAddress = doc.walletAddress;
+    user.walletRecreateRequired = false;
+    return;
   }
-  const previous = doc.walletAddress;
   doc.privateKey = fresh.privateKey; // schema setter encrypts at rest
   doc.walletAddress = fresh.walletAddress;
   doc.walletStatus = "ready";
   doc.walletRecreateRequired = false;
-  if (previous) {
-    doc.walletAddressHistory = [
-      ...(doc.walletAddressHistory || []),
-      { address: previous, replacedAt: new Date(), reason: `wallet-${reason}-on-auth` },
-    ];
-  }
   await doc.save();
   user.walletAddress = fresh.walletAddress;
   user.walletRecreateRequired = false;
   console.info("[walletAuth] wallet provisioned on authentication", {
     userId: String(user._id),
-    reason,
-    previous,
-    next: fresh.walletAddress,
+    walletAddress: fresh.walletAddress,
   });
 }
 
 export async function ensureWalletForAuth(user: any): Promise<void> {
   if (!user) return;
   try {
-    if (user.walletRecreateRequired) return await provisionWallet(user, "recreate");
-    if (!user.walletAddress) return await provisionWallet(user, "missing");
-    // Wallet exists: confirm the stored key is present and decrypts before
-    // issuing the session.
-    let unreadable = false;
+    // Only accounts with no wallet at all get a new one. An existing wallet
+    // address is never rotated, even when its key is unreadable, so funds and
+    // the address stay stable across every chain.
+    if (!user.walletAddress) return await provisionWallet(user);
+
+    // Confirm the stored key is readable, but never replace the wallet.
     try {
       const doc = await User.findById(user._id).select("+privateKey");
       if (!doc) return;
+      let unreadable = false;
       try { unreadable = !doc.privateKey; } catch { unreadable = true; }
+      if (unreadable) {
+        console.warn("[walletAuth] stored wallet key unreadable; preserving existing wallet address", {
+          userId: String(user._id),
+          walletAddress: user.walletAddress,
+        });
+      } else {
+        console.info("[walletAuth] using existing wallet", {
+          userId: String(user._id),
+          walletAddress: user.walletAddress,
+        });
+      }
     } catch (error) {
-      // Read failure: fail open — keep the session usable and retry next login.
       console.error("[walletAuth] key check failed; continuing sign-in", {
         userId: String(user._id),
         error: String((error as Error)?.message || error),
       });
-      return;
     }
-    if (unreadable) await provisionWallet(user, "unreadable");
   } catch (error) {
     console.error("[walletAuth] provisioning failed; retrying on next authentication", {
       userId: String(user._id),

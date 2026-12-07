@@ -8,6 +8,7 @@ import {
   getReceiveInfo,
   getUserBalance,
   getUserBalanceByChain,
+  getMarketData,
 } from "../controllers/tokenController";
 import { validate } from "../middleware/validation";
 import {
@@ -56,6 +57,7 @@ router.post("/unify", enforceStrictAuth, unify);
 router.post("/migrate", enforceStrictAuth, migrate);
 router.get("/receive", authenticate, getReceiveInfo);
 router.get("/balance", authenticate, balanceQueryLimiter, getUserBalance);
+router.get("/market", getMarketData);
 router.get(
   "/balance/:chain",
   authenticate,

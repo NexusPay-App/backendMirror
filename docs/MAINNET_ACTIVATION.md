@@ -12,6 +12,10 @@ The owner authorized BOT Chain, Base and Arbitrum mainnet activation with users 
 
 BOT mainnet requires `BOTCHAIN_ENABLED=true` and `BOTCHAIN_TRANSFERS_ENABLED=true`. Testnet remains separately enabled. Base and Arbitrum were already configured with mainnet IDs; the payment paths now disable sponsorship, check native balance and estimated account-abstraction gas, and retain the existing factory and address checks. No EOA fallback or wallet migration is introduced. Stablecoins do not cover network fees.
 
+## Signing activation
+
+Legacy database-key signing is deny-by-default. Sending on Base and Arbitrum needs `LEGACY_SIGNER_ENABLED=true` on the deployment in addition to a working bundler credential and `WALLET_KEY_ENCRYPTION_KEY`. Only the literal value `true` activates it. `GET /api/health/mainnet` now reports `signingEnabled` per network, so signing state and provider readiness can be checked independently. With the flag off, payments fail closed with `SIGNING_MIGRATION_REQUIRED` instead of sending.
+
 ## Verified and blocked
 
 - Production-credential read-only checks pass for BOT RPC, entry point, account factory and bundler.
@@ -31,7 +35,7 @@ External deposit indexing remains disabled. Balances use RPC reads; complete ext
 
 Run backend build/lint/tests and frontend typecheck/lint/tests/build/browser checks before promotion. Verify `/api/health/ready`, `/api/botchain/networks`, `/api/health/mainnet`, and `node tools/check-deployment.mjs` after release. A provider failure must not be reported as successful activation of that network.
 
-To stop BOT submissions, set `BOTCHAIN_TRANSFERS_ENABLED=false` in Vercel production and redeploy. Keep reads and reconciliation available. For a code regression, promote the previous known-good Vercel deployment, preserving the network flags intended for that deployment. Do not change factories, delete pending records or automatically resend uncertain payments during rollback.
+To stop BOT submissions, set `BOTCHAIN_TRANSFERS_ENABLED=false` in Vercel production and redeploy. To stop every legacy-key send, set `LEGACY_SIGNER_ENABLED=false` (or remove it); payments then fail closed. Keep reads and reconciliation available. For a code regression, promote the previous known-good Vercel deployment, preserving the network flags intended for that deployment. Do not change factories, delete pending records or automatically resend uncertain payments during rollback.
 
 ### Production asset visibility (2026-10-24)
 

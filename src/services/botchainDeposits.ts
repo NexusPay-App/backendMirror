@@ -47,6 +47,9 @@ async function watchedAccounts(chainId: number): Promise<Map<string, WatchedAcco
   const byId = new Map(businesses.map(b => [String(b._id), b]));
   const map = new Map<string, WatchedAccount>();
   for (const account of accounts) {
+    // Gift escrows are system holds, not customer balances: their incoming
+    // funds are tracked on the gift record, never in a user's history.
+    if (account.ownerType === 'gift') continue;
     if (account.ownerType === 'business') {
       const business: any = byId.get(String(account.ownerId));
       if (!business?.userId) continue; // Orphaned business account: never guess a beneficiary.

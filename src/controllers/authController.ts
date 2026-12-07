@@ -10,6 +10,7 @@ import { generateOTP, SALT_ROUNDS } from "../services/auth";
 import { handleError, standardResponse } from "../services/utils";
 import config from '../config/env';
 import { sendEmail, verifyOTP } from '../services/email';
+import { sendWelcomeEmail } from '../services/notificationEmails';
 import { registerVerifiedSession, invalidateSession } from '../middleware/strictAuthMiddleware';
 import { verifyGoogleToken, GoogleUserInfo } from '../services/googleAuth';
 import { SMSService } from '../services/smsService';
@@ -52,10 +53,8 @@ export const initiateRegisterUser = async (req: Request, res: Response) => {
 
     // Log OTP for testing purposes
     console.log('\n======================================');
-    console.log("Operation diagnostic");
     console.log('======================================\n');
 
-    console.log("Operation diagnostic");
 
     try {
         // Send OTP via SMS using the new SMS service
@@ -129,9 +128,6 @@ export const registerUser = async (req: Request, res: Response) => {
         if (verificationMethod === 'phone' || verificationMethod === 'both') {
             // Log OTP verification attempt
             console.log('\n======================================');
-            console.log("Operation diagnostic");
-            console.log("Operation diagnostic");
-            console.log("Operation diagnostic");
             console.log('======================================\n');
             
             otpValid = !!await consumeChallenge(phoneNumber, 'phone-registration', otp);
@@ -195,7 +191,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
             return res.status(400).json(standardResponse(false, "Invalid or expired OTP."));
         }
 
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: String(email).toLowerCase() });
         if (!user) {
             return res.status(404).json(standardResponse(false, "User not found."));
         }
@@ -233,9 +229,6 @@ export const verifyPhone = async (req: Request, res: Response) => {
     try {
         // Log OTP verification attempt
         console.log('\n======================================');
-        console.log("Operation diagnostic");
-        console.log("Operation diagnostic");
-        console.log("Operation diagnostic");
         console.log('======================================\n');
         
         if (!await consumeChallenge(phoneNumber, 'phone-registration', otp)) {
@@ -273,7 +266,7 @@ export const login = async (req: Request, res: Response) => {
     const { email, phoneNumber, password } = req.body;
     if ((!email && !phoneNumber) || typeof password !== 'string' || !password) return res.status(400).json(createErrorResponse('INVALID_CREDENTIALS', 'Enter your phone number or email and password.'));
     try {
-        const user = await User.findOne(email ? { email } : { phoneNumber });
+        const user = await User.findOne(email ? { email: String(email).toLowerCase() } : { phoneNumber });
         if (!user?.password || !await bcrypt.compare(password, user.password)) return res.status(401).json(createErrorResponse('INVALID_CREDENTIALS', 'Check your phone number and password, or continue with Google if you signed up with Google.'));
         if (user.status && user.status !== 'active') return res.status(403).json(createErrorResponse('ACCOUNT_SUSPENDED', 'This account is suspended. Contact support.'));
         if (email && !user.isEmailVerified) return res.status(401).json(createErrorResponse('EMAIL_NOT_VERIFIED', 'Verify your email before signing in.'));
@@ -304,7 +297,7 @@ export const verifyLogin = async (req: Request, res: Response) => {
     }
 
     try {
-        const user = await User.findOne(email ? { email } : { phoneNumber });
+        const user = await User.findOne(email ? { email: String(email).toLowerCase() } : { phoneNumber });
         if (!user || user.status === 'suspended') return res.status(401).json(standardResponse(false, 'Unable to verify this sign-in. Please start again.'));
         const isValidOtp = email
             ? await verifyOTP(email, otp, 'login')
@@ -359,7 +352,7 @@ export const requestPasswordReset = async (req: Request, res: Response) => {
     }
 
     try {
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: String(email).toLowerCase() });
         if (!user) {
             return res.status(404).send({ message: "User not found." });
         }
@@ -397,7 +390,7 @@ export const resetPassword = async (req: Request, res: Response) => {
             return res.status(400).send({ message: "Invalid or expired OTP." });
         }
 
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: String(email).toLowerCase() });
         if (!user) {
             return res.status(404).send({ message: "User not found." });
         }
@@ -459,7 +452,6 @@ export const requestPhonePasswordReset = async (req: Request, res: Response) => 
         
         // Log OTP for testing purposes
         console.log('\n======================================');
-        console.log("Operation diagnostic");
         console.log('======================================\n');
         
         const otpSent = await SMSService.sendOTP(phoneNumber, otp, 'passwordReset');
@@ -522,9 +514,6 @@ export const resetPhonePassword = async (req: Request, res: Response) => {
     try {
         // Log OTP verification attempt
         console.log('\n======================================');
-        console.log("Operation diagnostic");
-        console.log("Operation diagnostic");
-        console.log("Operation diagnostic");
         console.log('======================================\n');
         
         // Verify OTP
@@ -606,7 +595,7 @@ export const requestAccountDeletion = async (req: Request, res: Response) => {
     }
 
     try {
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: String(email).toLowerCase() });
         if (!user) {
             return res.status(404).send({ message: "User not found." });
         }
@@ -644,7 +633,7 @@ export const confirmAccountDeletion = async (req: Request, res: Response) => {
             return res.status(400).send({ message: "Invalid or expired OTP." });
         }
 
-        const user = await User.findOne({ email });
+        const user = await User.findOne({ email: String(email).toLowerCase() });
         if (!user) {
             return res.status(404).send({ message: "User not found." });
         }
@@ -721,6 +710,13 @@ export const googleAuth = async (req: Request, res: Response) => {
                 return res.status(403).json(standardResponse(false, 'Sign in with your existing method, then link Google in account settings.'));
             }
             
+            // Re-sync email from Google so stale aliases (e.g. old Google-
+            // provisioned addresses) never recur on login.
+            const normalizedGoogleEmail = (googleUser.email || '').toLowerCase();
+            if (normalizedGoogleEmail && existingUser.email !== normalizedGoogleEmail) {
+                const collision = await User.findOne({ email: normalizedGoogleEmail, _id: { $ne: existingUser._id } });
+                if (!collision) existingUser.email = normalizedGoogleEmail;
+            }
             existingUser.lastLogin = new Date();
             await existingUser.save();
 
@@ -756,6 +752,8 @@ export const googleAuth = async (req: Request, res: Response) => {
         });
 
         const token = await issueSession(req, res, newUser, 'google');
+        // First Google sign-in for this identity: welcome them once, best effort.
+        void sendWelcomeEmail(newUser.email, googleUser.name);
 
         return res.status(201).json(standardResponse(
             true,

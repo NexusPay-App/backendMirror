@@ -1,4 +1,4 @@
-import { isUserFundedNetwork } from './mainnetPayments';
+import { isUserFundedNetwork, nativeGasSymbol } from './mainnetPayments';
 import { tokenConfigs } from './tokens';
 import type { Chain } from '../types/token';
 export const chains: Record<Chain, { id: number; name: string; rpc: string; explorer: string }> = {
@@ -18,6 +18,8 @@ export const chains: Record<Chain, { id: number; name: string; rpc: string; expl
   aurora: { id: 1313161554, name: 'Aurora', rpc: 'https://mainnet.aurora.dev', explorer: 'https://aurorascan.dev' },
   lisk: { id: 1135, name: 'Lisk', rpc: 'https://rpc.api.lisk.com', explorer: 'https://blockscout.lisk.com' },
   somnia: { id: 5031, name: 'Somnia', rpc: 'https://api.infra.mainnet.somnia.network', explorer: 'https://explorer.somnia.network' },
+  // Arc (Circle's L1): gas is USDC. Kept in sync with mainnetPayments.userFundedNetworks.
+  arc: { id: 5042, name: 'Arc', rpc: 'https://rpc.mainnet.arc.io', explorer: 'https://explorer.arc.io' },
 };
 const isSelectableToken = (t: { address: string }) =>
   t.address === 'native' || /^0x[0-9a-f]{40}$/i.test(t.address);
@@ -34,12 +36,48 @@ export function paymentCapabilities() {
     testnet: false,
     // Users pay their own gas on every network.
     gasMode: 'self-funded',
-    gasToken: isUserFundedNetwork(id) ? 'ETH' : undefined,
+    gasToken: isUserFundedNetwork(id) ? nativeGasSymbol(id) : undefined,
     explorer: chains[id].explorer,
-    // Only Ethereum, Base and Arbitrum have a working bundler; every other
+    // Only Ethereum, Base, Arbitrum and Arc have a working bundler; every other
     // chain stays dormant (no sends, no merchant payments) until one exists.
     transfers: isUserFundedNetwork(id),
     // Include native gas tokens (ETH) so the send picker can offer them.
     tokens: Object.values(tokenConfigs[id]).filter(isSelectableToken),
   }));
+}
+
+/**
+ * Fee sweeps only run on transfer-capable networks. Dormant chains must be
+ * rejected before any wallet init or RPC.
+ */
+export const FEE_CHAINS = paymentChains.filter(isUserFundedNetwork);
+
+/** Chain used when a fee sweep does not name one. */
+export const DEFAULT_FEE_CHAIN: Chain = 'base';
+
+export class InvalidFeeChainError extends Error {
+  readonly code = 'INVALID_CHAIN';
+  constructor(value?: string | null) {
+    super(`Fee withdrawals are only supported on ${FEE_CHAINS.join(', ')}`);
+    this.name = 'InvalidFeeChainError';
+    this.value = value ?? undefined;
+  }
+  readonly value?: string;
+}
+
+/**
+ * Case-insensitive chain name → fee-capable chain. An empty value falls back to
+ * the shared default; an unknown or dormant chain returns null so HTTP callers
+ * can answer 400 before any wallet work.
+ */
+export function resolveFeeChain(value?: string | null): Chain | null {
+  const name = String(value ?? '').trim().toLowerCase() || DEFAULT_FEE_CHAIN;
+  return (FEE_CHAINS as string[]).includes(name) ? (name as Chain) : null;
+}
+
+/** Throwing variant for service code that must not proceed on a dormant chain. */
+export function assertFeeChain(value?: string | null): Chain {
+  const chain = resolveFeeChain(value);
+  if (!chain) throw new InvalidFeeChainError(value);
+  return chain;
 }

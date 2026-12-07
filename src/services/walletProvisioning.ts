@@ -22,13 +22,14 @@ const PUBLIC_RPC_FALLBACKS: Record<number, string[]> = {
   42161: ['https://arb1.arbitrum.io/rpc', 'https://arbitrum-one-rpc.publicnode.com'],
   8453: ['https://mainnet.base.org', 'https://base-rpc.publicnode.com'],
   1: ['https://ethereum-rpc.publicnode.com'],
+  5042: ['https://rpc.mainnet.arc.io'],
 };
 
 function rpcUrls(chain: { id: number; rpc?: unknown }): string[] {
   const urls: string[] = [];
   const key = process.env.ALCHEMY_API_KEY?.trim();
   if (key) {
-    const host = chain.id === 8453 ? 'base-mainnet' : chain.id === 42161 ? 'arb-mainnet' : chain.id === 1 ? 'eth-mainnet' : null;
+    const host = chain.id === 8453 ? 'base-mainnet' : chain.id === 42161 ? 'arb-mainnet' : chain.id === 1 ? 'eth-mainnet' : chain.id === 5042 ? 'arc-mainnet' : null;
     if (host) urls.push(`https://${host}.g.alchemy.com/v2/${key}`);
   }
   const raw = chain.rpc;

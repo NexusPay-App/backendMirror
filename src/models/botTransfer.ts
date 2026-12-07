@@ -28,6 +28,8 @@ const schema = new Schema({
   smsAttempts: { type: Number, default: 0 },
   smsClaimedAt: Date,
   smsNextAttemptAt: Date,
+  /** Set when the confirmation receipt email was claimed, so it sends once. */
+  receiptEmailSentAt: Date,
 }, { timestamps: true });
 schema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
 // Nonce key 0 is sequential. Keep a durable single active debit per account,

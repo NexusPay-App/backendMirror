@@ -4,7 +4,7 @@ import { createUnsignedUserOp, signUserOp } from 'thirdweb/wallets/smart';
 import { encodeFunctionData, parseAbi, type Hex } from 'viem';
 import { getUserOperationHash } from 'viem/account-abstraction';
 import { client } from './auth';
-import { BOT_ENTRY_POINT, getBotConfig, type BotNetwork, type BotToken } from '../config/botchain';
+import { getBotConfig, type BotNetwork, type BotToken } from '../config/botchain';
 import { LEGACY_ACCOUNT_FACTORY } from '../config/mainnetPayments';
 import { ChainAccount } from '../models/chainAccount';
 import { botRpc } from './botchainRpc';
@@ -20,7 +20,7 @@ export function botAccountOverrides(network: BotNetwork) {
   const n = getBotConfig(network);
   return {
     bundlerUrl: n.bundler,
-    entrypointAddress: BOT_ENTRY_POINT,
+    entrypointAddress: n.entryPoint,
   };
 }
 // The public BOT RPC drops the occasional connection (observed ETIMEDOUT bursts);
@@ -52,14 +52,14 @@ async function predictBotAddress(network: BotNetwork, ownerAddress: string): Pro
   predictedAddressCache.set(cacheKey, predicted);
   return predicted;
 }
-export async function resolveBotAccount(owner: { _id: unknown; privateKey: string }, network: BotNetwork, ownerType: 'user' | 'business' = 'user') {
+export async function resolveBotAccount(owner: { _id: unknown; privateKey: string }, network: BotNetwork, ownerType: 'user' | 'business' | 'gift' = 'user') {
   const n = getBotConfig(network);
   if (!n.enabled) throw new Error('BOT network is not enabled');
   const identity = { ownerId: owner._id, ownerType, chainId: n.id };
   const stored = await ChainAccount.findOne(identity);
   const canonicalConfig = (record: { factory?: string; entryPoint?: string; salt?: string }) =>
     record.factory?.toLowerCase() === LEGACY_ACCOUNT_FACTORY.toLowerCase()
-    && record.entryPoint?.toLowerCase() === BOT_ENTRY_POINT.toLowerCase()
+    && record.entryPoint?.toLowerCase() === n.entryPoint.toLowerCase()
     && record.salt === BOT_ACCOUNT_SALT;
   if (stored && canonicalConfig(stored)) {
     // Written (or adopted below) only after matching the factory derivation, and
@@ -74,26 +74,48 @@ export async function resolveBotAccount(owner: { _id: unknown; privateKey: strin
   const address = await predictBotAddress(network, admin.address);
   let record = stored;
   if (!record) {
-    try { record = await ChainAccount.create({ ...identity, address, ownerAddress: admin.address, factory: LEGACY_ACCOUNT_FACTORY, entryPoint: BOT_ENTRY_POINT, salt: BOT_ACCOUNT_SALT }); }
+    try { record = await ChainAccount.create({ ...identity, address, ownerAddress: admin.address, factory: LEGACY_ACCOUNT_FACTORY, entryPoint: n.entryPoint, salt: BOT_ACCOUNT_SALT }); }
     catch (error: any) { if (error.code !== 11000) throw error; record = await ChainAccount.findOne(identity); }
   } else {
     record.address = address;
     record.ownerAddress = admin.address;
     record.factory = LEGACY_ACCOUNT_FACTORY;
-    record.entryPoint = BOT_ENTRY_POINT;
+    record.entryPoint = n.entryPoint;
     record.salt = BOT_ACCOUNT_SALT;
     await record.save();
   }
   if (!record || record.address.toLowerCase() !== address.toLowerCase() || !canonicalConfig(record)) throw new Error('Stored BOT account differs from configured account; migration required');
-  return { address, ownerAddress: admin.address, factory: LEGACY_ACCOUNT_FACTORY, entryPoint: BOT_ENTRY_POINT, salt: BOT_ACCOUNT_SALT, chainId: n.id, network, gasMode: 'self-funded' };
+  return { address, ownerAddress: admin.address, factory: LEGACY_ACCOUNT_FACTORY, entryPoint: n.entryPoint, salt: BOT_ACCOUNT_SALT, chainId: n.id, network, gasMode: 'self-funded' };
 }
+const infraChecks = new Map<string, { at: number; promise: Promise<void> }>();
+
 export async function assertBotInfrastructure(network: BotNetwork) {
+  const cached = infraChecks.get(network);
+  if (cached && Date.now() - cached.at < 60_000) {
+    try {
+      await cached.promise;
+      return;
+    } catch {
+      infraChecks.delete(network);
+    }
+  }
+  const promise = performBotInfrastructureCheck(network);
+  infraChecks.set(network, { at: Date.now(), promise });
+  try {
+    await promise;
+  } catch (error) {
+    infraChecks.delete(network);
+    throw error;
+  }
+}
+
+async function performBotInfrastructureCheck(network: BotNetwork) {
   const n = getBotConfig(network);
   const [chainId, bundlerChain, entries, factoryCode, entryCode] = await Promise.all([
     botRpc<Hex>(n.rpc, 'eth_chainId'), botRpc<Hex>(n.bundler, 'eth_chainId'), botRpc<string[]>(n.bundler, 'eth_supportedEntryPoints'),
-    botRpc<Hex>(n.rpc, 'eth_getCode', [LEGACY_ACCOUNT_FACTORY, 'latest']), botRpc<Hex>(n.rpc, 'eth_getCode', [BOT_ENTRY_POINT, 'latest']),
+    botRpc<Hex>(n.rpc, 'eth_getCode', [LEGACY_ACCOUNT_FACTORY, 'latest']), botRpc<Hex>(n.rpc, 'eth_getCode', [n.entryPoint, 'latest']),
   ]);
-  if (Number(chainId) !== n.id || Number(bundlerChain) !== n.id || !entries.some(e => e.toLowerCase() === BOT_ENTRY_POINT.toLowerCase()) || factoryCode === '0x' || entryCode === '0x') throw new Error('BOT infrastructure does not match configured chain/account contracts');
+  if (Number(chainId) !== n.id || Number(bundlerChain) !== n.id || !entries.some(e => e.toLowerCase() === n.entryPoint.toLowerCase()) || factoryCode === '0x' || entryCode === '0x') throw new Error('BOT infrastructure does not match configured chain/account contracts');
 }
 export async function getBotBalances(network: BotNetwork, address: string) {
   const n = getBotConfig(network);
@@ -134,12 +156,23 @@ async function buildBotTransfer(network: BotNetwork, privateKey: string, sender:
   const unsigned = await createUnsignedUserOp({ transaction, factoryContract: factory, accountContract: contract, adminAddress: admin.address, sponsorGas: false, waitForDeployment: false, overrides });
   // Non-deploying ops: thirdweb estimates are tight for validateUserOp (AA26)
   // and bundleUserOp ships an empty factoryData that skandha rejects. Sign a
-  // 3× verificationGasLimit and submit a clean v0.7 payload ourselves.
-  const isDeploy = Boolean((unsigned as { factory?: unknown }).factory);
-  const verificationGasLimit = BigInt(unsigned.verificationGasLimit as bigint | string) * (isDeploy ? 1n : 3n);
+  // 3× verificationGasLimit and submit a clean payload ourselves.
+  const initCode = (unsigned as { initCode?: string }).initCode;
+  const isDeploy = Boolean((unsigned as { factory?: unknown }).factory) || (typeof initCode === 'string' && initCode !== '0x');
+  // Botchain's node clamps eth_estimateGas to relayer_balance/maxFee, and at the
+  // chain's hard 20 gwei tip floor (skandha markup ~20.1 gwei) that ceiling sits
+  // near 0.01–0.02 BOT of gas — bundles above it die as AA95 inside validateBundle.
+  // Probe-measured limits: 400k is the smallest verificationGasLimit the legacy
+  // factory deploy still accepts (AA40/AA13 below), and 150k covers the
+  // non-deploy validateUserOp (raw thirdweb ≈68k; clean down to 125k in probes).
+  const VERIFICATION_GAS_CAP_DEPLOY = 400_000n;
+  const VERIFICATION_GAS_CAP_SEND = 150_000n;
+  const verificationGasLimitRaw = BigInt(unsigned.verificationGasLimit as bigint | string) * (isDeploy ? 1n : 3n);
+  const verificationGasCap = isDeploy ? VERIFICATION_GAS_CAP_DEPLOY : VERIFICATION_GAS_CAP_SEND;
+  const verificationGasLimit = verificationGasLimitRaw > verificationGasCap ? verificationGasCap : verificationGasLimitRaw;
   const unsignedWithHeadroom = { ...unsigned, verificationGasLimit };
   const maxGasCost = (BigInt(unsigned.callGasLimit) + verificationGasLimit + BigInt(unsigned.preVerificationGas)) * BigInt(unsigned.maxFeePerGas);
-  const deposit = await readContract({ contract: getContract({ client, chain: n.chain, address: BOT_ENTRY_POINT }), method: 'function balanceOf(address account) view returns (uint256)', params: [sender] });
+  const deposit = await readContract({ contract: getContract({ client, chain: n.chain, address: n.entryPoint }), method: 'function balanceOf(address account) view returns (uint256)', params: [sender] });
   return { n, admin, unsignedWithHeadroom, maxGasCost, deposit, nativeBalance, units, token };
 }
 
@@ -149,34 +182,82 @@ export async function prepareBotTransfer(network: BotNetwork, privateKey: string
   if (approvedMaxFee !== undefined && maxGasCost > parseAmount(approvedMaxFee, 18)) throw new BotPaymentError('FEE_CHANGED', 'Network fee changed. Refresh the estimate and review again.', 409);
   const requiredFromWallet = (maxGasCost > deposit ? maxGasCost - deposit : 0n) + (token.address ? 0n : units);
   if (nativeBalance < requiredFromWallet) throw new BotPaymentError('INSUFFICIENT_GAS', `Keep at least ${formatAmount(requiredFromWallet, 18)} BOT in this wallet to cover this payment and its maximum network fee.`);
-  const signed = await signUserOp({ client, chain: n.chain, entrypointAddress: BOT_ENTRY_POINT, adminAccount: admin, userOp: unsignedWithHeadroom });
-  if (!('factoryData' in signed)) throw new Error('Expected an EntryPoint v0.7 operation');
-  const userOpHash = getUserOperationHash({ chainId: n.id, entryPointAddress: BOT_ENTRY_POINT, entryPointVersion: '0.7', userOperation: { ...signed, sender: signed.sender as Hex, factory: signed.factory as Hex | undefined, paymaster: signed.paymaster as Hex | undefined } });
-  const wireOp: Record<string, unknown> = {
-    sender: signed.sender,
-    nonce: `0x${BigInt(signed.nonce as bigint | string).toString(16)}`,
-    callData: signed.callData,
-    callGasLimit: `0x${BigInt(signed.callGasLimit as bigint | string).toString(16)}`,
-    verificationGasLimit: `0x${BigInt(signed.verificationGasLimit as bigint | string).toString(16)}`,
-    preVerificationGas: `0x${BigInt(signed.preVerificationGas as bigint | string).toString(16)}`,
-    maxFeePerGas: `0x${BigInt(signed.maxFeePerGas as bigint | string).toString(16)}`,
-    maxPriorityFeePerGas: `0x${BigInt(signed.maxPriorityFeePerGas as bigint | string).toString(16)}`,
-    paymasterVerificationGasLimit: `0x${BigInt((signed as { paymasterVerificationGasLimit?: bigint | string }).paymasterVerificationGasLimit ?? 0n).toString(16)}`,
-    paymasterPostOpGasLimit: `0x${BigInt((signed as { paymasterPostOpGasLimit?: bigint | string }).paymasterPostOpGasLimit ?? 0n).toString(16)}`,
-    signature: signed.signature,
-  };
-  // Only attach factory/init fields when the account is still undeployed.
-  if (signed.factory) {
-    wireOp.factory = signed.factory;
-    wireOp.factoryData = signed.factoryData;
-  }
-  if (signed.paymaster) {
-    wireOp.paymaster = signed.paymaster;
-    wireOp.paymasterData = (signed as { paymasterData?: string }).paymasterData;
+  const signed = await signUserOp({ client, chain: n.chain, entrypointAddress: n.entryPoint, adminAccount: admin, userOp: unsignedWithHeadroom });
+  const hexQuantity = (value: bigint | string | number) => `0x${BigInt(value).toString(16)}`;
+  let userOpHash: string;
+  let wireOp: Record<string, unknown>;
+  if (n.entryPointVersion === '0.6') {
+    if (!('initCode' in signed)) throw new Error('Expected an EntryPoint v0.6 operation');
+    const op = signed as unknown as {
+      sender: string; nonce: bigint | string; initCode?: string; callData: string;
+      callGasLimit: bigint | string; verificationGasLimit: bigint | string; preVerificationGas: bigint | string;
+      maxFeePerGas: bigint | string; maxPriorityFeePerGas: bigint | string; paymasterAndData?: string; signature: string;
+    };
+    userOpHash = getUserOperationHash({
+      chainId: n.id,
+      entryPointAddress: n.entryPoint,
+      entryPointVersion: '0.6',
+      userOperation: {
+        sender: op.sender as Hex,
+        nonce: BigInt(op.nonce),
+        initCode: (op.initCode ?? '0x') as Hex,
+        callData: op.callData as Hex,
+        callGasLimit: BigInt(op.callGasLimit),
+        verificationGasLimit: BigInt(op.verificationGasLimit),
+        preVerificationGas: BigInt(op.preVerificationGas),
+        maxFeePerGas: BigInt(op.maxFeePerGas),
+        maxPriorityFeePerGas: BigInt(op.maxPriorityFeePerGas),
+        paymasterAndData: (op.paymasterAndData ?? '0x') as Hex,
+        signature: op.signature as Hex,
+      },
+    });
+    wireOp = {
+      sender: op.sender,
+      nonce: hexQuantity(op.nonce),
+      initCode: op.initCode ?? '0x',
+      callData: op.callData,
+      callGasLimit: hexQuantity(op.callGasLimit),
+      verificationGasLimit: hexQuantity(op.verificationGasLimit),
+      preVerificationGas: hexQuantity(op.preVerificationGas),
+      maxFeePerGas: hexQuantity(op.maxFeePerGas),
+      maxPriorityFeePerGas: hexQuantity(op.maxPriorityFeePerGas),
+      paymasterAndData: op.paymasterAndData ?? '0x',
+      signature: op.signature,
+    };
+  } else {
+    if (!('factoryData' in signed)) throw new Error('Expected an EntryPoint v0.7 operation');
+    userOpHash = getUserOperationHash({
+      chainId: n.id,
+      entryPointAddress: n.entryPoint,
+      entryPointVersion: '0.7',
+      userOperation: { ...signed, sender: signed.sender as Hex, factory: signed.factory as Hex | undefined, paymaster: signed.paymaster as Hex | undefined },
+    });
+    wireOp = {
+      sender: signed.sender,
+      nonce: hexQuantity(signed.nonce as bigint | string),
+      callData: signed.callData,
+      callGasLimit: hexQuantity(signed.callGasLimit as bigint | string),
+      verificationGasLimit: hexQuantity(signed.verificationGasLimit as bigint | string),
+      preVerificationGas: hexQuantity(signed.preVerificationGas as bigint | string),
+      maxFeePerGas: hexQuantity(signed.maxFeePerGas as bigint | string),
+      maxPriorityFeePerGas: hexQuantity(signed.maxPriorityFeePerGas as bigint | string),
+      paymasterVerificationGasLimit: hexQuantity((signed as { paymasterVerificationGasLimit?: bigint | string }).paymasterVerificationGasLimit ?? 0n),
+      paymasterPostOpGasLimit: hexQuantity((signed as { paymasterPostOpGasLimit?: bigint | string }).paymasterPostOpGasLimit ?? 0n),
+      signature: signed.signature,
+    };
+    // Only attach factory/init fields when the account is still undeployed.
+    if (signed.factory) {
+      wireOp.factory = signed.factory;
+      wireOp.factoryData = signed.factoryData;
+    }
+    if (signed.paymaster) {
+      wireOp.paymaster = signed.paymaster;
+      wireOp.paymasterData = (signed as { paymasterData?: string }).paymasterData;
+    }
   }
   return {
     userOpHash,
-    submit: async () => botRpc<Hex>(n.bundler, 'eth_sendUserOperation', [wireOp, BOT_ENTRY_POINT]),
+    submit: async () => botRpc<Hex>(n.bundler, 'eth_sendUserOperation', [wireOp, n.entryPoint]),
   };
 }
 

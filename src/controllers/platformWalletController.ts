@@ -6,6 +6,7 @@ import {
     initializePlatformWallets
 } from '../services/platformWallet';
 import { PLATFORM_FEE_WALLET } from '../config/platformWallet';
+import { FEE_CHAINS, resolveFeeChain } from '../config/chains';
 import { handleError } from '../services/utils';
 import { Escrow } from '../models/escrowModel';
 import { randomUUID } from 'crypto';
@@ -73,7 +74,6 @@ export const getAllBalances = async (req: Request, res: Response): Promise<Respo
                 try {
                     balances[chain][token] = await getPlatformWalletBalance(chain, token as any);
                 } catch (error) {
-                    console.error("Operation diagnostic");
                     balances[chain][token] = 0;
                 }
             }
@@ -94,7 +94,7 @@ export const getAllBalances = async (req: Request, res: Response): Promise<Respo
 // Withdraw fees (requires admin signatures)
 export const withdrawFees = async (req: Request, res: Response): Promise<Response> => {
     try {
-        const { token, amount, toAddress, primaryKey, secondaryKey, chain = 'arbitrum' } = req.body;
+        const { token, amount, toAddress, primaryKey, secondaryKey } = req.body;
 
         if (!token || !amount || !toAddress || !primaryKey || !secondaryKey) {
             return res.status(400).json({
@@ -103,6 +103,19 @@ export const withdrawFees = async (req: Request, res: Response): Promise<Respons
                 error: {
                     code: 'INVALID_INPUT',
                     message: 'Token, amount, toAddress, primaryKey and secondaryKey are required'
+                }
+            });
+        }
+
+        // Fee sweeps only run on transfer-capable chains; reject dormant ones before any RPC.
+        const chain = resolveFeeChain(req.body.chain ?? req.body.chainName);
+        if (!chain) {
+            return res.status(400).json({
+                success: false,
+                message: 'Unsupported fee chain',
+                error: {
+                    code: 'INVALID_CHAIN',
+                    message: `Fee withdrawals are only supported on ${FEE_CHAINS.join(', ')}`
                 }
             });
         }
@@ -164,7 +177,7 @@ export const withdrawFees = async (req: Request, res: Response): Promise<Respons
 // Transfer fees (same as withdraw but with different naming for clarity)
 export const transferFees = async (req: Request, res: Response): Promise<Response> => {
     try {
-        const { token, amount, toAddress, primaryKey, secondaryKey, chain = 'arbitrum' } = req.body;
+        const { token, amount, toAddress, primaryKey, secondaryKey } = req.body;
 
         if (!token || !amount || !toAddress || !primaryKey || !secondaryKey) {
             return res.status(400).json({
@@ -173,6 +186,19 @@ export const transferFees = async (req: Request, res: Response): Promise<Respons
                 error: {
                     code: 'INVALID_INPUT',
                     message: 'Token, amount, toAddress, primaryKey and secondaryKey are required'
+                }
+            });
+        }
+
+        // Same fee-chain rule as withdrawFees.
+        const chain = resolveFeeChain(req.body.chain ?? req.body.chainName);
+        if (!chain) {
+            return res.status(400).json({
+                success: false,
+                message: 'Unsupported fee chain',
+                error: {
+                    code: 'INVALID_CHAIN',
+                    message: `Fee withdrawals are only supported on ${FEE_CHAINS.join(', ')}`
                 }
             });
         }

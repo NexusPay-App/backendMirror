@@ -23,6 +23,14 @@ import {
 import { BotTransfer } from "../models/botTransfer";
 import { botPaymentError } from "../services/botchainErrors";
 const router = Router();
+
+/** Server-side diagnosis only: never echo provider payloads to clients. */
+function logBotRouteFailure(scope: string, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  const safe = message.replace(/https?:\/\/\S+/g, "[url]").slice(0, 300);
+  console.error(`[botchain:${scope}]`, error instanceof Error ? error.name : "Error", safe);
+}
+
 router.get("/networks", (_req, res) =>
   res.json({ success: true, data: botCapabilities() }),
 );
@@ -86,6 +94,7 @@ router.post(
       );
       res.set("Cache-Control", "no-store").json({ success: true, data });
     } catch (error) {
+      logBotRouteFailure("max", error);
       const failure = botPaymentError(error);
       res.status(failure.status).json({
         success: false,
@@ -134,6 +143,7 @@ router.post(
       );
       res.json({ success: true, data });
     } catch (error) {
+      logBotRouteFailure("quote", error);
       const failure = botPaymentError(error);
       res.status(failure.status).json({
         success: false,
@@ -161,6 +171,7 @@ router.post(
         .status(record.status === "confirmed" ? 200 : 202)
         .json({ success: true, data: publicBotTransfer(record) });
     } catch (error) {
+      logBotRouteFailure("transfers", error);
       const failure = botPaymentError(error);
       res.status(failure.status).json({
         success: false,

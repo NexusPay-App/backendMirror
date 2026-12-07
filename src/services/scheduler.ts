@@ -66,6 +66,34 @@ export const startSchedulers = async () => {
   
   // Removed automatic MPESA retry scheduler
   logger.info('MPESA transactions will require manual claiming');
+
+  // Tokenized stocks: poll the issuer for pending corporate actions and recheck
+  // orders that never settled. Both are best-effort and must not stop startup.
+  try {
+    const { pollCorporateActions } = await import('../stocks/corporateActions.js');
+    const { reconcileStaleStockOrders } = await import('../stocks/stockOrders.js');
+    const corporateActionInterval = setInterval(async () => {
+      try {
+        await pollCorporateActions();
+      } catch (error) {
+        logger.error({ err: error }, 'Error polling stock corporate actions:');
+      }
+    }, 60 * 60 * 1000);
+    intervals.push(corporateActionInterval);
+    void pollCorporateActions().catch((error: any) =>
+      logger.error({ err: error }, 'Initial stock corporate action poll failed:'),
+    );
+    const reconcileInterval = setInterval(async () => {
+      try {
+        await reconcileStaleStockOrders({ olderThanMs: 24 * 60 * 60 * 1000 });
+      } catch (error) {
+        logger.error({ err: error }, 'Error reconciling stale stock orders:');
+      }
+    }, 5 * 60 * 1000);
+    intervals.push(reconcileInterval);
+  } catch (error) {
+    logger.error({ err: error }, 'Error starting stock schedulers:');
+  }
 };
 
 /**

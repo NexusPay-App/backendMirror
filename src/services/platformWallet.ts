@@ -6,6 +6,7 @@ import { transfer, balanceOf } from "thirdweb/extensions/erc20";
 import { client } from './auth';
 import config from "../config/env";
 import { bundlerUrlFor } from '../config/mainnetPayments';
+import { DEFAULT_FEE_CHAIN, assertFeeChain } from '../config/chains';
 import { randomUUID } from "crypto";
 import Redis from 'ioredis';
 import type { Account } from 'thirdweb/wallets';
@@ -463,6 +464,27 @@ export const SUPPORTED_CHAINS: { [key in Chain]: ChainConfig } = {
       default: {
         name: 'LiskScan',
         url: 'https://blockscout.lisk.com'
+      }
+    }
+  },
+  arc: {
+    id: 5042,
+    name: 'Arc',
+    network: 'arc',
+    nativeCurrency: {
+      name: 'USD Coin',
+      symbol: 'USDC',
+      decimals: 18
+    },
+    rpcUrls: {
+      default: {
+        http: ['https://rpc.mainnet.arc.io']
+      }
+    },
+    blockExplorers: {
+      default: {
+        name: 'Arc Explorer',
+        url: 'https://explorer.arc.io'
       }
     }
   }
@@ -1789,9 +1811,7 @@ export async function sendTokenFromUser(
     }
     
     // Log the outgoing transfer attempt (without revealing private key)
-    console.log("Operation diagnostic");
     console.log(`- Recipient: ${toAddress.substring(0, 8)}...`);
-    console.log("Operation diagnostic");
     console.log(`- USD Value: ~$${amount} USD`);
     
     // Get chain configuration
@@ -1838,7 +1858,6 @@ export async function sendTokenFromUser(
     });
     
     // Transfer tokens
-    console.log("Operation diagnostic");
     const transaction = transfer({
       contract,
       to: toAddress,
@@ -1854,13 +1873,9 @@ export async function sendTokenFromUser(
     const txHash = tx.transactionHash;
     
     // Log transaction success with all details
-    console.log("Operation diagnostic");
     console.log(`- Transaction Hash: ${txHash}`);
-    console.log("Operation diagnostic");
     console.log(`- To: ${toAddress.substring(0, 8)}...`);
-    console.log("Operation diagnostic");
     console.log(`- USD Value: ~$${amount} USD`);
-    console.log("Operation diagnostic");
     console.log(`- Timestamp: ${new Date().toISOString()}`);
     
     // Invalidate balance cache
@@ -1871,7 +1886,6 @@ export async function sendTokenFromUser(
     
     return { transactionHash: txHash };
   } catch (error: any) {
-    console.error("Operation diagnostic");
     throw error;
   }
 }
@@ -1884,15 +1898,18 @@ export async function sendTokenFromUser(
  */
 export async function withdrawFeesToMainWallet(
   amount: number | null = null,
-  chainName: string = 'celo'
+  chainName: string = DEFAULT_FEE_CHAIN
 ): Promise<{ transactionHash: string }> {
   try {
+    // Validate before wallet init or any RPC: dormant chains must never sweep.
+    const chain = assertFeeChain(chainName);
+
     // Get platform wallets
     const platformWallets = await initializePlatformWallets();
     
     // If amount is null, get the balance and withdraw all
     if (amount === null) {
-      amount = await getWalletBalance(platformWallets.fees.address, chainName);
+      amount = await getWalletBalance(platformWallets.fees.address, chain);
       
       // If balance is 0, nothing to withdraw
       if (amount <= 0) {
@@ -1901,7 +1918,7 @@ export async function withdrawFeesToMainWallet(
     }
     
     // Transfer from fees wallet to main wallet
-    return transferBetweenPlatformWallets('fees', 'main', amount, chainName);
+    return transferBetweenPlatformWallets('fees', 'main', amount, chain);
   } catch (error) {
     console.error('Error withdrawing fees to main wallet:', error);
     throw error;

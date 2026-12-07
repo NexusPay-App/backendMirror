@@ -20,7 +20,7 @@ export type TokenTransferEvent = {
     confirmations: string;
 }
 
-export type Chain = 'arbitrum' | 'celo' | 'optimism' | 'polygon' | 'base' | 'ethereum' | 'avalanche' | 'bnb' | 'scroll' | 'gnosis' | 'fantom' | 'somnia' | 'moonbeam' | 'lisk' | 'fuse' | 'aurora';
+export type Chain = 'arbitrum' | 'celo' | 'optimism' | 'polygon' | 'base' | 'ethereum' | 'avalanche' | 'bnb' | 'scroll' | 'gnosis' | 'fantom' | 'somnia' | 'moonbeam' | 'lisk' | 'fuse' | 'aurora' | 'arc';
 
 export type TokenSymbol = 'USDC' | 'USDT' | 'DAI' | 'BNB' | 'WBTC' | 'WETH' | 'MATIC' | 'ARB' | 'TRX' | 'SOL' | 'OP' | 'cUSD' | 'ETH';
 

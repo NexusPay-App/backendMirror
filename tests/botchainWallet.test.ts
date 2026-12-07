@@ -13,10 +13,11 @@ import { readContract } from 'thirdweb';
 import { createUnsignedUserOp, signUserOp } from 'thirdweb/wallets/smart';
 import { botRpc } from '../src/services/botchainRpc';
 import { prepareBotTransfer, quoteMaxBotTransfer, quoteBotTransfer } from '../src/services/botchainWallet';
-import { BOT_ENTRY_POINT } from '../src/config/botchain';
+import { getBotConfig } from '../src/config/botchain';
 
 const sender = '0x2222222222222222222222222222222222222222';
 const recipient = '0x3333333333333333333333333333333333333333';
+const entryPoint = getBotConfig('botchain').entryPoint;
 let balance: bigint;
 let deposit: bigint;
 const env = { ...process.env };
@@ -27,7 +28,7 @@ beforeEach(() => {
   deposit = 0n;
   (botRpc as jest.Mock).mockImplementation(async (_url, method) => {
     if (method === 'eth_chainId') return '0x2a5';
-    if (method === 'eth_supportedEntryPoints') return [BOT_ENTRY_POINT];
+    if (method === 'eth_supportedEntryPoints') return [entryPoint];
     if (method === 'eth_getCode') return '0x01';
     if (method === 'eth_getBalance') return `0x${balance.toString(16)}`;
     if (method === 'skandha_getGasPrice') return { maxFeePerGas: '0x2', maxPriorityFeePerGas: '0x1' };
@@ -36,10 +37,10 @@ beforeEach(() => {
   (readContract as jest.Mock).mockImplementation(async ({ contract, method }) => {
     if (method.includes('getAddress')) return sender;
     if (method.includes('decimals')) return 6;
-    if (method.includes('balanceOf')) return contract.address === BOT_ENTRY_POINT ? deposit : 1000000n;
+    if (method.includes('balanceOf')) return contract.address === entryPoint ? deposit : 1000000n;
     throw new Error(`Unexpected contract method ${method}`);
   });
-  (createUnsignedUserOp as jest.Mock).mockResolvedValue({ sender, nonce: 0n, callData: '0x', callGasLimit: 10n, verificationGasLimit: 10n, preVerificationGas: 10n, maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, factoryData: '0x' });
+  (createUnsignedUserOp as jest.Mock).mockResolvedValue({ sender, nonce: 0n, initCode: '0x', callData: '0x', callGasLimit: 10n, verificationGasLimit: 10n, preVerificationGas: 10n, maxFeePerGas: 2n, maxPriorityFeePerGas: 1n, paymasterAndData: '0x' });
   (signUserOp as jest.Mock).mockImplementation(async ({ userOp }) => ({ ...userOp, signature: '0x1234' }));
 });
 afterEach(() => { process.env = { ...env }; });

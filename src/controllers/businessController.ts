@@ -82,7 +82,6 @@ export const requestBusinessCreation = async (req: Request, res: Response): Prom
     const otp = generateOTP();
     await issueChallenge(phoneNumber, 'business-creation', otp, { userId: String(req.user._id) });
 
-    console.log("Operation diagnostic");
 
     const delivered = await SMSService.sendOTP(phoneNumber, otp, 'business_creation');
     if (!delivered) return res.status(503).json({ success: false, message: 'Unable to deliver the verification code. Try again later.' });

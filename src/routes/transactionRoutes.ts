@@ -29,7 +29,7 @@ const transactionHistoryValidation = [
   
   query('status')
     .optional()
-    .isIn(['pending', 'completed', 'failed', 'error', 'reserved'])
+    .isIn(['pending', 'processing', 'completed', 'failed', 'error', 'reserved'])
     .withMessage('Invalid status filter'),
   
   query('type')
@@ -39,12 +39,12 @@ const transactionHistoryValidation = [
   
   query('chain')
     .optional()
-    .isIn(['celo', 'polygon', 'arbitrum', 'base', 'optimism', 'ethereum', 'bnb', 'avalanche', 'fantom', 'gnosis', 'scroll', 'moonbeam', 'fuse', 'aurora', 'lisk', 'somnia', 'botchain', 'botchain-testnet'])
+    .isIn(['celo', 'polygon', 'arbitrum', 'base', 'optimism', 'ethereum', 'bnb', 'avalanche', 'fantom', 'gnosis', 'scroll', 'moonbeam', 'fuse', 'aurora', 'lisk', 'somnia', 'botchain', 'botchain-testnet', 'stellar', 'stellar-testnet', 'solana', 'solana-testnet', 'ton', 'ton-testnet', 'arc'])
     .withMessage('Invalid blockchain filter'),
   
   query('tokenType')
     .optional()
-    .isIn(['USDC', 'USDT', 'BTC', 'ETH', 'WETH', 'WBTC', 'DAI', 'CELO', 'BOT', 'WBOT', 'ARB'])
+    .isIn(['USDC', 'USDT', 'BTC', 'ETH', 'WETH', 'WBTC', 'DAI', 'CELO', 'BOT', 'WBOT', 'ARB', 'XLM', 'SOL', 'TON'])
     .withMessage('Invalid token type filter'),
   
   query('dateFrom')
@@ -95,12 +95,12 @@ const comprehensiveTransactionValidation = [
   
   query('chain')
     .optional()
-    .isIn(['celo', 'polygon', 'arbitrum', 'base', 'optimism', 'ethereum', 'bnb', 'avalanche', 'fantom', 'gnosis', 'scroll', 'moonbeam', 'fuse', 'aurora', 'lisk', 'somnia', 'botchain', 'botchain-testnet'])
+    .isIn(['celo', 'polygon', 'arbitrum', 'base', 'optimism', 'ethereum', 'bnb', 'avalanche', 'fantom', 'gnosis', 'scroll', 'moonbeam', 'fuse', 'aurora', 'lisk', 'somnia', 'botchain', 'botchain-testnet', 'stellar', 'stellar-testnet', 'solana', 'solana-testnet', 'ton', 'ton-testnet', 'arc'])
     .withMessage('Invalid blockchain filter'),
   
   query('tokenType')
     .optional()
-    .isIn(['USDC', 'USDT', 'BTC', 'ETH', 'WETH', 'WBTC', 'DAI', 'CELO', 'BOT', 'WBOT', 'ARB'])
+    .isIn(['USDC', 'USDT', 'BTC', 'ETH', 'WETH', 'WBTC', 'DAI', 'CELO', 'BOT', 'WBOT', 'ARB', 'XLM', 'SOL', 'TON'])
     .withMessage('Invalid token type filter'),
   
   query('dateFrom')

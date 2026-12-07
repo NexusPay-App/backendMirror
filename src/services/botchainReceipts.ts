@@ -4,11 +4,12 @@ import { botRpc } from './botchainRpc';
 const userOpEvents = parseAbi(['event UserOperationEvent(bytes32 indexed userOpHash,address indexed sender,address indexed paymaster,uint256 nonce,bool success,uint256 actualGasCost,uint256 actualGasUsed)']);
 const transfers = parseAbi(['event Transfer(address indexed from,address indexed to,uint256 value)']);
 export type RpcLog = { address: string; topics: Hex[]; data: Hex; logIndex: Hex };
-export function verifyBotExecutionDetails(logs: RpcLog[], expected: { userOpHash: string; sender: string; recipient: string; tokenAddress: string | null; amountUnits: string }): { status: 'confirmed' | 'failed'; actualGasCost: string; transferLogIndex?: string } {
+export function verifyBotExecutionDetails(logs: RpcLog[], expected: { userOpHash: string; sender: string; recipient: string; tokenAddress: string | null; amountUnits: string; entryPoint?: string }): { status: 'confirmed' | 'failed'; actualGasCost: string; transferLogIndex?: string } {
+  const entryPoint = (expected.entryPoint ?? BOT_ENTRY_POINT).toLowerCase();
   let operationStart = 0;
   for (let i = 0; i < logs.length; i++) {
     const log = logs[i];
-    if (log.address.toLowerCase() !== BOT_ENTRY_POINT.toLowerCase()) continue;
+    if (log.address.toLowerCase() !== entryPoint) continue;
     let event;
     try { event = decodeEventLog({ abi: userOpEvents, data: log.data, topics: log.topics as [Hex, ...Hex[]] }); } catch { continue; }
     const args: any = event.args;
@@ -45,7 +46,7 @@ export async function readBotTransferStatus(transfer: { network: BotNetwork; use
   const op = await botRpc<{ success: boolean; sender: string; entryPoint?: string; receipt: { transactionHash: Hex } } | null>(n.bundler, 'eth_getUserOperationReceipt', [transfer.userOpHash]);
   if (!op) return { status: 'pending' };
   // Some bundlers omit entryPoint on the receipt; only enforce the check when present.
-  if (op.sender.toLowerCase() !== transfer.sender.toLowerCase() || (op.entryPoint && op.entryPoint.toLowerCase() !== BOT_ENTRY_POINT.toLowerCase())) throw new Error('Bundler receipt identity mismatch');
+  if (op.sender.toLowerCase() !== transfer.sender.toLowerCase() || (op.entryPoint && op.entryPoint.toLowerCase() !== n.entryPoint.toLowerCase())) throw new Error('Bundler receipt identity mismatch');
   const receipt = await botRpc<{ status: Hex; blockNumber: Hex; blockHash: Hex; logs: RpcLog[] } | null>(n.rpc, 'eth_getTransactionReceipt', [op.receipt.transactionHash]);
   if (!receipt) return { status: 'pending' };
   const [head, block] = await Promise.all([botRpc<Hex>(n.rpc, 'eth_blockNumber'), botRpc<{ hash: Hex } | null>(n.rpc, 'eth_getBlockByNumber', [receipt.blockNumber, false])]);
@@ -57,6 +58,7 @@ export async function readBotTransferStatus(transfer: { network: BotNetwork; use
     recipient: transfer.recipient,
     tokenAddress: n.tokens[transfer.token]?.address ?? null,
     amountUnits: transfer.amountUnits,
+    entryPoint: n.entryPoint,
   }) : { status: 'failed' };
   const status = details.status;
   if ((status === 'confirmed') !== (op.success === true)) throw new Error('Bundler and canonical receipt disagree');

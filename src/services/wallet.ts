@@ -111,7 +111,6 @@ export async function transferTokens(
     
     return { transactionHash: tx.transactionHash };
   } catch (error) {
-    console.error("Operation diagnostic");
     throw error;
   }
 } 

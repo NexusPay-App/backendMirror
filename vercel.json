@@ -1,5 +1,8 @@
 {
   "version": 2,
+  "env": {
+    "TESTNET_FAUCET_BALANCES": "false"
+  },
   "builds": [
     {
       "src": "src/serverless.ts",

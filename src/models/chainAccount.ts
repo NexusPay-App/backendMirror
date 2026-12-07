@@ -2,7 +2,7 @@ import { Schema, model, models } from 'mongoose';
 // Additive records: existing User/Business.walletAddress and signing keys are untouched.
 const schema = new Schema({
   ownerId: { type: Schema.Types.ObjectId, required: true },
-  ownerType: { type: String, enum: ['user', 'business'], required: true },
+  ownerType: { type: String, enum: ['user', 'business', 'gift'], required: true },
   chainId: { type: Number, required: true },
   address: { type: String, required: true },
   ownerAddress: { type: String, required: true },

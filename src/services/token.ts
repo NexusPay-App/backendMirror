@@ -6,11 +6,11 @@ import { privateKeyToAccount } from './signingBoundary';
 import { defineChain, getContract, prepareTransaction, sendTransaction, waitForReceipt, readContract } from "thirdweb";
 import { transfer, balanceOf } from "thirdweb/extensions/erc20";
 import config from "../config/env";
-import { keccak256, toHex } from 'viem';
+import { keccak256, toHex, encodeFunctionData, stringToHex } from 'viem';
 import { eth_getBalance } from 'thirdweb/rpc';
 import { getRpcClient } from 'thirdweb';
 import { estimateUserOpGasCost } from 'thirdweb/wallets/smart';
-import { paymentChain, paymentWalletOptions, isUserFundedNetwork } from '../config/mainnetPayments';
+import { paymentChain, paymentWalletOptions, isUserFundedNetwork, nativeGasSymbol, LEGACY_ACCOUNT_FACTORY } from '../config/mainnetPayments';
 import { EvmPaymentError } from './evmPaymentErrors';
 import { withBundlerFees } from './evmBundler';
 import { createVerifiedSmartWallet, deriveSmartWalletAddress } from './walletProvisioning';
@@ -84,7 +84,7 @@ function chainRpcUrls(chain: { id: number; rpc?: unknown }): string[] {
   const urls: string[] = [];
   const key = process.env.ALCHEMY_API_KEY?.trim();
   if (key) {
-    const host = chain.id === 8453 ? 'base-mainnet' : chain.id === 42161 ? 'arb-mainnet' : chain.id === 1 ? 'eth-mainnet' : null;
+    const host = chain.id === 8453 ? 'base-mainnet' : chain.id === 42161 ? 'arb-mainnet' : chain.id === 1 ? 'eth-mainnet' : chain.id === 5042 ? 'arc-mainnet' : null;
     if (host) urls.push(`https://${host}.g.alchemy.com/v2/${key}`);
   }
   const raw = chain.rpc;
@@ -170,6 +170,152 @@ async function readAccountOwnerDetailed(chain: ReturnType<typeof paymentChain>, 
   return { owner: null, hasCode, source: 'unreadable', detail: lastError || 'unknown' };
 }
 
+/**
+ * Deploy an undeployed smart account via a direct factory.createAccount call.
+ *
+ * First-time sends on user-funded networks build a UserOp with initCode, which
+ * makes the unstaked thirdweb factory an ERC-4337 entity. Alchemy rejects those
+ * with -32502 "entity stake/unstake delay too low". A plain EOA transaction to
+ * the factory deploys the account outside EntryPoint, so later UserOps carry no
+ * initCode and never reference the factory.
+ *
+ * Gas payer order: the personal EOA, then keyed platform wallets (platform
+ * alias, primary, fees) — each is tried only if its KEY-derived address holds
+ * ETH. None holding ETH surfaces a clear activation error — the
+ * smart-account balance itself cannot pay for its own deploy transaction
+ * (it can only spend once deployed).
+ */
+export async function ensureAccountDeployed(
+  chain: ReturnType<typeof paymentChain>,
+  accountAddress: string,
+  personalPk: string,
+): Promise<void> {
+  let code: unknown;
+  try {
+    code = await rawRpcWithFallbacks(chain, 'eth_getCode', [accountAddress, 'latest']);
+  } catch (error) {
+    console.warn('[ensureAccountDeployed] eth_getCode failed, assuming deployed', {
+      accountAddress,
+      error: String((error as Error)?.message || error),
+    });
+    return;
+  }
+  if (typeof code === 'string' && code.length > 2) return; // already deployed
+
+  // Admin address for createAccount is the personal EOA derived from personalPk.
+  const admin = privateKeyToAccount({ client, privateKey: personalPk });
+  const deployData = encodeFunctionData({
+    abi: [{
+      type: 'function',
+      name: 'createAccount',
+      stateMutability: 'nonpayable',
+      inputs: [
+        { name: 'admin', type: 'address' },
+        { name: 'salt', type: 'bytes' },
+      ],
+      outputs: [{ name: '', type: 'address' }],
+    }],
+    functionName: 'createAccount',
+    args: [admin.address as `0x${string}`, stringToHex('')],
+  });
+  const deployTx = prepareTransaction({
+    to: LEGACY_ACCOUNT_FACTORY as `0x${string}`,
+    data: deployData as `0x${string}`,
+    chain,
+    client,
+  });
+
+  type Payer = { label: string; privateKey: string };
+  const payers: Payer[] = [{ label: 'personal-eoa', privateKey: personalPk }];
+  // Payers are keyed wallets; the balance gate lives in the payer loop below,
+  // where each candidate's KEY-derived address is checked. The
+  // DEV_PLATFORM_WALLET_ADDRESS env is a keyless receive address and must
+  // never gate spending eligibility — a funded receive address cannot sign.
+  const addPayer = (label: string, rawKey?: string): void => {
+    if (!rawKey) return;
+    try {
+      const privateKey = rawKey.startsWith('0x') ? rawKey : `0x${rawKey}`;
+      const address = privateKeyToAccount({ client, privateKey }).address.toLowerCase();
+      const alreadyListed = payers.some((existing) => {
+        try {
+          return (
+            privateKeyToAccount({ client, privateKey: existing.privateKey }).address.toLowerCase() ===
+            address
+          );
+        } catch {
+          return false;
+        }
+      });
+      if (!alreadyListed) payers.push({ label, privateKey });
+    } catch (error) {
+      console.warn('[ensureAccountDeployed] skipping unreadable payer key', {
+        label,
+        error: String((error as Error)?.message || error),
+      });
+    }
+  };
+  addPayer(
+    'platform-wallet',
+    process.env.PLATFORM_WALLET_PRIVATE_KEY ||
+      process.env.DEV_PLATFORM_WALLET_PRIVATE_KEY ||
+      process.env.PROD_PLATFORM_WALLET_PRIVATE_KEY,
+  );
+  addPayer('platform-primary', process.env.PLATFORM_WALLET_PRIMARY_KEY);
+  addPayer('fees-wallet', process.env.FEES_WALLET_PRIVATE_KEY);
+
+  let lastError: unknown;
+  for (const payer of payers) {
+    try {
+      const signAccount = privateKeyToAccount({ client, privateKey: payer.privateKey });
+      const balance = await eth_getBalance(getRpcClient({ client, chain }), {
+        address: signAccount.address as `0x${string}`,
+      });
+      if (balance === 0n) {
+        console.info('[ensureAccountDeployed] payer has no ETH, skipping', {
+          payer: payer.label,
+          address: signAccount.address,
+        });
+        continue;
+      }
+      const sent = await sendTransaction({ account: signAccount, transaction: deployTx });
+      const receipt = await waitForReceipt(sent);
+      if (receipt.status !== 'success') {
+        throw new Error(`factory.createAccount reverted (status=${receipt.status})`);
+      }
+      const after = await rawRpcWithFallbacks(chain, 'eth_getCode', [accountAddress, 'latest']);
+      if (!(typeof after === 'string' && after.length > 2)) {
+        throw new Error('factory.createAccount succeeded but account still has no code');
+      }
+      console.info('[ensureAccountDeployed] deployed via direct factory call', {
+        accountAddress,
+        payer: payer.label,
+        tx: sent.transactionHash,
+        chain: chain.name,
+      });
+      return;
+    } catch (error) {
+      lastError = error;
+      console.warn('[ensureAccountDeployed] payer failed', {
+        payer: payer.label,
+        error: String((error as Error)?.message || error),
+      });
+    }
+  }
+
+  if (lastError) {
+    console.error('[ensureAccountDeployed] all payers failed', {
+      accountAddress,
+      chain: chain.name,
+      error: String((lastError as Error)?.message || lastError),
+    });
+  }
+  throw new EvmPaymentError(
+    'INSUFFICIENT_GAS',
+    `Your wallet on ${chain.name} has never been activated and no funding source can pay the one-time activation fee. Please try again in a few minutes or contact support.`,
+    400,
+  );
+}
+
 export async function sendToken(
     recipientAddress: string,
     amount: number | string,
@@ -233,20 +379,34 @@ export async function sendToken(
     const wallet = smartWallet(walletOptions);
     const account = await wallet.connect({ client, personalAccount });
     if (expectedSender && account.address.toLowerCase() !== expectedSender.toLowerCase()) throw new Error('Signing account does not match the stored sender wallet');
+    // First send on a user-funded network: deploy the account with a plain
+    // factory tx so the UserOp below carries no initCode (Alchemy rejects
+    // unstaked-factory UserOps with -32502).
+    if (isUserFundedNetwork(chainName)) {
+      await ensureAccountDeployed(chain, account.address, pk);
+    }
     const transaction = isNative
       ? prepareTransaction({ to: recipientAddress, value: units, chain, client })
       : transfer({ contract: contract!, to: recipientAddress, amountWei: units });
     if (isUserFundedNetwork(chainName)) {
+      // On Arc the gas token IS USDC: amount and fee draw from the same native
+      // balance, so token units are scaled into 18-decimal native units before
+      // the solvency check. Everywhere else gas is ETH and the pots stay split.
+      const gasSymbol = nativeGasSymbol(chainName);
+      const gasPaysForToken = tokenSymbol === gasSymbol;
+      const unitsNative = gasPaysForToken ? units * 10n ** BigInt(18 - token.decimals) : 0n;
       const nativeBalance = await eth_getBalance(getRpcClient({ client, chain }), { address: account.address as `0x${string}` });
-      if (nativeBalance === 0n) throw new EvmPaymentError('INSUFFICIENT_GAS', `Add ETH on ${chain.name} to your NexusPay wallet to pay the network fee. USDC and USDT cannot pay this fee.`);
+      if (nativeBalance === 0n) throw new EvmPaymentError('INSUFFICIENT_GAS', gasPaysForToken
+        ? `Add ${gasSymbol} on ${chain.name} to your NexusPay wallet; it covers both the payment amount and the network fee.`
+        : `Add ETH on ${chain.name} to your NexusPay wallet to pay the network fee. USDC and USDT cannot pay this fee.`);
       // Includes the initial smart-account deployment and EntryPoint overhead.
       const fee = await estimateUserOpGasCost({ transactions: [transaction], adminAccount: personalAccount, client, smartWalletOptions: walletOptions });
-      const required = isNative ? units + fee.wei : fee.wei;
+      const required = fee.wei + unitsNative;
       if (nativeBalance < required) {
-        if (isNative) throw new EvmPaymentError('INSUFFICIENT_GAS', `Your wallet needs approximately ${fee.ether} ETH on ${chain.name} for gas on top of the amount sent. Add ETH to the address shown on Receive.`);
+        if (gasPaysForToken) throw new EvmPaymentError('INSUFFICIENT_GAS', `Your wallet needs approximately ${fee.ether} ${gasSymbol} on ${chain.name} for gas on top of the amount sent. Add ${gasSymbol} to the address shown on Receive.`);
         throw new EvmPaymentError('INSUFFICIENT_GAS', `Your wallet needs approximately ${fee.ether} ETH on ${chain.name} for this payment. Add ETH to the address shown on Receive.`);
       }
-      if (!isNative) {
+      if (!isNative && !gasPaysForToken) {
         const available = await balanceOf({ contract: contract!, address: account.address as `0x${string}` });
         if (available < units) throw new Error('Insufficient token balance');
       }
@@ -259,7 +419,13 @@ export async function sendToken(
     }
     const sent = await sendTransaction({ account, transaction });
     const receipt = await waitForReceipt(sent);
-    if (receipt.status !== 'success') throw new Error('Token transfer reverted');
+    if (receipt.status !== 'success') {
+      throw new EvmPaymentError(
+        'PAYMENT_REVERTED',
+        `Payment reverted on ${chain.name}. The transfer did not complete. Check your transaction history and balance before retrying.`,
+        400,
+      );
+    }
     // No EOA fallback: sponsorship failure must never change the source of funds.
     return { transactionHash: sent.transactionHash };
 }
@@ -356,6 +522,9 @@ export async function migrateFunds(
 }
 
 export async function getAllTokenTransferEvents(chain: Chain, walletAddress: string): Promise<TokenTransferEvent[]> {
+    // Etherscan-style V1 explorer APIs only. Arc exposes none of these;
+    // Arc history flows through Alchemy (onChainHistory) instead.
+    if (chain === 'arc') return [];
     const apiEndpoints = {
         arbitrum: 'https://api.arbiscan.io/api',
         celo: 'https://api.celoscan.io/api',

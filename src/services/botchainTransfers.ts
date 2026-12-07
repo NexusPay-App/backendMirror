@@ -15,6 +15,7 @@ import { invalidateUserTransactionHistory } from "../utils/txHistoryCache";
 import { botPaymentError } from "./botchainErrors";
 import { deliverBotDepositNotifications } from "./botDepositNotifications";
 import { recordBotReceipt } from "./botchainDeposits";
+import { sendBotTransferReceipt } from "./transactionReceipts";
 
 /** Normalize phone-like identifiers to E.164 for recipient lookup. */
 export function normalizeBotRecipientPhone(raw: string): string {
@@ -206,6 +207,7 @@ export async function submitBotTransfer(
       paymentId: String(record._id),
       network,
       code: failure.code,
+      reason: error instanceof Error ? error.message : String(error),
     });
     record.status = record.userOpHash ? "review" : "failed";
     record.failureCode = record.userOpHash
@@ -244,6 +246,8 @@ export async function reconcileBotTransfer(record: any) {
       );
     if (record.status !== previousStatus) {
       await invalidateUserTransactionHistory(record.userId);
+      if (record.status === "confirmed")
+        void sendBotTransferReceipt(record);
     }
   } catch (error) {
     // Preserve ambiguous records and account locks for the next poll/operator review.

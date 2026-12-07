@@ -104,7 +104,6 @@ export class RampService {
             }
             
             // Use the found chain instead
-            console.log("Operation diagnostic");
         }
 
         // Calculate fees

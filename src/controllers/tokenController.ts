@@ -1,6 +1,6 @@
 import { isUserFundedNetwork } from "../config/mainnetPayments";
 import { evmPaymentError } from "../services/evmPaymentErrors";
-import { paymentChains, paymentCapabilities } from "../config/chains";
+import { paymentChains, paymentCapabilities, chains } from "../config/chains";
 import {
   botCapabilities,
   isBotNetwork,
@@ -8,6 +8,8 @@ import {
   type BotNetwork,
 } from "../config/botchain";
 import { resolveBotAccount, getBotBalances } from "../services/botchainWallet";
+import { getStellarBalances, resolveStellarAccount } from "../services/stellarWallet";
+import { getSolanaBalances, resolveSolanaAccount } from "../services/solanaWallet";
 import { randomInt } from "node:crypto";
 import { Request, Response } from "express";
 import { User } from "../models/models";
@@ -31,14 +33,27 @@ import { eth_getBalance } from "thirdweb/rpc";
 import config from "../config/env";
 import * as bcrypt from "bcrypt";
 import { getTokenConfig, getSupportedTokens, getBalanceTokens } from "../config/tokens";
-import { getUsdRate } from "../services/rates";
+import { getUsdRate, getMarketSnapshot } from "../services/rates";
 import { Escrow } from "../models/escrowModel";
 import { randomUUID } from "crypto";
 import { SMSService } from "../services/smsService";
-import { redis } from "../utils/redis";
+import { redis, isRedisConnected } from "../utils/redis";
+import { ensureRedisReady } from "../config/redis";
+import { invalidateUserTransactionHistory } from "../utils/txHistoryCache";
+import { sendTransactionReceiptEmail } from "../services/notificationEmails";
+
+/** Record how an authorized debit was confirmed: passkey, password, or legacy Google code. */
+function authorizationMethod(req: Request, res: Response) {
+  if (res.locals.transactionAuthorizedBy === "passkey") return "passkey";
+  return req.body?.password ? "password" : "google_auth";
+}
 
 // Cache utility functions
 const getCachedData = async (key: string): Promise<any> => {
+  if (!isRedisConnected()) {
+    void ensureRedisReady().catch(() => undefined);
+    return null;
+  }
   try {
     const cached = await redis.get(key);
     return cached ? JSON.parse(cached) : null;
@@ -53,6 +68,7 @@ const setCachedData = async (
   data: any,
   ttlSeconds: number,
 ): Promise<void> => {
+  if (!isRedisConnected()) return;
   try {
     await redis.setex(key, ttlSeconds, JSON.stringify(data));
   } catch (error) {
@@ -225,7 +241,25 @@ export const send = async (req: Request, res: Response) => {
     }
 
     const isHighValueTransaction = Number(amount) > 100;
-    if (!sender.privateKey) {
+    let senderKey: string;
+    try {
+      senderKey = sender.privateKey;
+    } catch (keyError) {
+      console.error("Sender wallet key unreadable:", {
+        message: keyError instanceof Error ? keyError.message : String(keyError),
+        name: keyError instanceof Error ? keyError.name : "Error",
+      });
+      return res.status(503).json({
+        success: false,
+        message: "Your wallet signing key could not be read. No payment was submitted.",
+        error: {
+          code: "WALLET_KEY_UNAVAILABLE",
+          message:
+            "Your wallet signing key could not be read. No payment was submitted. Contact support before retrying.",
+        },
+      });
+    }
+    if (!senderKey) {
       console.log("Sender private key missing for:", senderAddress);
       return res.status(400).json({
         success: false,
@@ -245,13 +279,13 @@ export const send = async (req: Request, res: Response) => {
       amount,
       bodySender: senderAddress,
       storedWallet: sender.walletAddress,
-      personalMatch: !!sender.privateKey,
+      personalMatch: !!senderKey,
     });
     const result = await sendToken(
       recipientAddress,
       amount,
       chain,
-      sender.privateKey,
+      senderKey,
       tokenSymbol,
       sender.walletAddress,
     );
@@ -384,7 +418,7 @@ export const send = async (req: Request, res: Response) => {
         tokenSymbol,
         transactionCode,
         securityLevel: isHighValueTransaction ? "high" : "standard",
-        authMethod: password ? "password" : "google_auth",
+        authMethod: authorizationMethod(req, res),
         notifications,
         explorerUrl,
         directTransfer: true,
@@ -392,6 +426,18 @@ export const send = async (req: Request, res: Response) => {
       },
     });
     await escrow.save();
+    await invalidateUserTransactionHistory(sender._id);
+    void sendTransactionReceiptEmail({
+      to: sender.email,
+      name: sender.name,
+      amount: String(amount),
+      tokenSymbol,
+      network: chains[chain as keyof typeof chains]?.name || chain,
+      recipient: recipientForDisplay,
+      transactionHash: result.transactionHash,
+      explorerUrl,
+      reference: transactionId,
+    });
 
     console.log(`✅ Transaction recorded in database: ${transactionId}`);
 
@@ -443,7 +489,7 @@ export const send = async (req: Request, res: Response) => {
         },
         security: {
           level: isHighValueTransaction ? "high" : "standard",
-          authMethod: password ? "password" : "google_auth",
+          authMethod: authorizationMethod(req, res),
           verified: true,
           transactionType: isHighValueTransaction ? "high_value" : "low_value",
         },
@@ -455,6 +501,9 @@ export const send = async (req: Request, res: Response) => {
       console.error(`Payment failed on ${chain}:`, {
         message: error?.message,
         code: error?.code,
+        // Bundler -32502/needsStake payloads identify which entity lacks stake.
+        data: typeof error?.data === 'object' && error.data ? JSON.stringify(error.data).slice(0, 500) : error?.data,
+        details: error?.details,
         chain,
         tokenSymbol,
         amount,
@@ -628,11 +677,40 @@ export const pay = async (req: Request, res: Response) => {
     }
 
     const isHighValueTransaction = Number(amount) > 100;
+    let senderKey: string;
+    try {
+      senderKey = sender.privateKey;
+    } catch (keyError) {
+      console.error("Pay sender wallet key unreadable:", {
+        message: keyError instanceof Error ? keyError.message : String(keyError),
+        name: keyError instanceof Error ? keyError.name : "Error",
+      });
+      return res.status(503).json({
+        success: false,
+        message: "Your wallet signing key could not be read. No payment was submitted.",
+        error: {
+          code: "WALLET_KEY_UNAVAILABLE",
+          message:
+            "Your wallet signing key could not be read. No payment was submitted. Contact support before retrying.",
+        },
+      });
+    }
+    if (!senderKey) {
+      return res.status(400).json({
+        success: false,
+        message: "Sender private key not found in database!",
+        error: {
+          code: "PRIVATE_KEY_MISSING",
+          message:
+            "Your wallet is not properly configured. Please contact support.",
+        },
+      });
+    }
     const result = await sendToken(
       business.walletAddress,
       amount,
       chainName,
-      sender.privateKey,
+      senderKey,
       tokenSymbol,
       sender.walletAddress,
     );
@@ -655,9 +733,9 @@ export const pay = async (req: Request, res: Response) => {
         timestamp: new Date().toISOString(),
         status: "completed",
         securityLevel: isHighValueTransaction ? "high" : "standard",
-        authenticationMethod: password ? "password" : "google_auth",
+        authenticationMethod: authorizationMethod(req, res),
         authenticationDetails: {
-          method: password ? "password" : "google_auth",
+          method: authorizationMethod(req, res),
           verified: true,
           transactionType: isHighValueTransaction
             ? "high_value_business_payment"
@@ -717,7 +795,6 @@ export const tokenTransferEvents = async (req: Request, res: Response) => {
       chain as Chain,
       address as string,
     );
-    console.log("Operation diagnostic");
     res.json(events);
   } catch (error: any) {
     console.error("Error fetching token transfer events:");
@@ -741,7 +818,6 @@ export const unify = async (req: Request, res: Response) => {
 
     const user = await User.findOne({ phoneNumber }).select("+privateKey");
     if (!user) {
-      console.log("Operation diagnostic");
       return res.status(404).send({ message: "Phone number not registered." });
     }
 
@@ -751,10 +827,8 @@ export const unify = async (req: Request, res: Response) => {
       failedAttempts: user.failedPasswordAttempts,
       isUnified: user.isUnified,
     };
-    console.log("Operation diagnostic");
 
     if (user.isUnified) {
-      console.log("Operation diagnostic");
       return res.status(200).send({
         message: "Wallets have already been unified.",
         unifiedWalletAddress: user.walletAddress,
@@ -765,7 +839,6 @@ export const unify = async (req: Request, res: Response) => {
       const timeLeft = Math.ceil(
         (user.lockoutUntil! - Date.now()) / (1000 * 60),
       );
-      console.log("Operation diagnostic");
       return res.status(429).send({
         message: `Too many failed attempts. Please try again in ${timeLeft} minutes using OTP or password.`,
       });
@@ -773,9 +846,7 @@ export const unify = async (req: Request, res: Response) => {
 
     if (!otp) {
       if (!password) {
-        console.log("Operation diagnostic");
         const generatedOtp = randomInt(100000, 1000000).toString();
-        console.log("Operation diagnostic");
 
         try {
           // Send OTP via SMS using the new SMS service
@@ -802,7 +873,6 @@ export const unify = async (req: Request, res: Response) => {
         user.tempOtp = generatedOtp;
         user.otpExpires = Date.now() + 5 * 60 * 1000;
         await user.save();
-        console.log("Operation diagnostic");
         return res.status(200).send({
           message: "OTP sent to your phone. Please provide it to proceed.",
         });
@@ -811,13 +881,11 @@ export const unify = async (req: Request, res: Response) => {
       const isPasswordValid = await bcrypt.compare(password, user.password);
       if (!isPasswordValid) {
         user.failedPasswordAttempts += 1;
-        console.log("Operation diagnostic");
 
         if (user.failedPasswordAttempts >= 5) {
           user.lockoutUntil = Date.now() + 60 * 60 * 1000;
           user.failedPasswordAttempts = 0;
           await user.save();
-          console.log("Operation diagnostic");
           return res.status(429).send({
             message:
               "Too many failed attempts. Please try again in 1 hour using OTP or password.",
@@ -834,17 +902,14 @@ export const unify = async (req: Request, res: Response) => {
 
       user.failedPasswordAttempts = 0;
       await user.save();
-      console.log("Operation diagnostic");
     } else {
       if (
         user.tempOtp !== otp ||
         !user.otpExpires ||
         Date.now() > user.otpExpires
       ) {
-        console.log("Operation diagnostic");
         return res.status(400).send({ message: "Invalid or expired OTP." });
       }
-      console.log("Operation diagnostic");
     }
 
     const unifiedAddress = await unifyWallets(user.privateKey);
@@ -863,7 +928,6 @@ export const unify = async (req: Request, res: Response) => {
     user.tempOtp = undefined;
     user.otpExpires = undefined;
     await user.save();
-    console.log("Operation diagnostic");
 
     res.send({
       message: "Wallets unified successfully!",
@@ -892,12 +956,10 @@ export const migrate = async (req: Request, res: Response) => {
     console.log(`Migrating funds for phoneNumber: ${phoneNumber}`);
     const user = await User.findOne({ phoneNumber }).select("+privateKey");
     if (!user) {
-      console.log("Operation diagnostic");
       return res.status(404).send({ message: "User not found." });
     }
 
     if (!user.isUnified || !user.walletAddress) {
-      console.log("Operation diagnostic");
       return res.status(400).send({
         message: "User wallet is not unified. Please unify wallets first.",
       });
@@ -905,9 +967,7 @@ export const migrate = async (req: Request, res: Response) => {
 
     if (!otp) {
       if (!password) {
-        console.log("Operation diagnostic");
         const generatedOtp = randomInt(100000, 1000000).toString();
-        console.log("Operation diagnostic");
 
         try {
           // Send OTP via SMS using the new SMS service
@@ -934,32 +994,26 @@ export const migrate = async (req: Request, res: Response) => {
         user.tempOtp = generatedOtp;
         user.otpExpires = Date.now() + 5 * 60 * 1000;
         await user.save();
-        console.log("Operation diagnostic");
         return res.status(200).send({
           message: "OTP sent to your phone. Please provide it to proceed.",
         });
       }
 
-      console.log("Operation diagnostic");
       const isPasswordValid = await bcrypt.compare(password, user.password);
       if (!isPasswordValid) {
-        console.log("Operation diagnostic");
         return res.status(401).send({
           message:
             "Incorrect password. Please verify your password or use OTP.",
         });
       }
-      console.log("Operation diagnostic");
     } else {
       if (
         user.tempOtp !== otp ||
         !user.otpExpires ||
         Date.now() > user.otpExpires
       ) {
-        console.log("Operation diagnostic");
         return res.status(400).send({ message: "Invalid or expired OTP." });
       }
-      console.log("Operation diagnostic");
     }
 
     if (!user.privateKey) {
@@ -1056,7 +1110,6 @@ export const migrate = async (req: Request, res: Response) => {
     user.tempOtp = undefined;
     user.otpExpires = undefined;
     await user.save();
-    console.log("Operation diagnostic");
 
     res.send({
       message: "Funds migration attempted for all chains.",
@@ -1173,12 +1226,13 @@ export const getUserBalance = async (req: Request, res: Response) => {
       });
 
     // Check cache first (5 minute cache for balance data)
-    const cacheKey = `balance:${user.walletAddress}:primary-mainnet-v5`;
+    // Include the user id: two accounts must never share a cached balance even
+    // if a wallet address was reused or restored.
+    const cacheKey = `balance:${user._id}:${user.walletAddress}:primary-mainnet-v9`;
     const cachedBalance =
       req.query.refresh === "true" ? null : await getCachedData(cacheKey);
 
     if (cachedBalance) {
-      console.log("Operation diagnostic");
       return res.json({
         success: true,
         message: "User balance retrieved successfully (cached)",
@@ -1190,11 +1244,13 @@ export const getUserBalance = async (req: Request, res: Response) => {
       });
     }
 
-    console.log("Operation diagnostic");
 
     // Focus on primary chains: Arbitrum (default), Base, Ethereum, and Celo
     const primaryChains = ["arbitrum", "base", "ethereum", "celo"];
     const balances: Record<string, Record<string, number>> = {};
+    // Per-asset USD value, so clients can rank assets by worth instead of by
+    // incomparable raw token amounts.
+    const usdBalances: Record<string, Record<string, number>> = {};
     let totalUSDValue = 0;
 
     // BOT networks are capability-gated and join the same balance record.
@@ -1213,6 +1269,12 @@ export const getUserBalance = async (req: Request, res: Response) => {
           if (botBalances) {
             totalUSDValue += await botUsdValue(botBalances);
             balances[capability.id] = botBalances;
+            const botUsd: Record<string, number> = {};
+            for (const [symbol, amount] of Object.entries(botBalances)) {
+              const rate = symbol === "USDT" ? 1 : await getUsdRate(symbol);
+              if (rate > 0) botUsd[symbol] = amount * rate;
+            }
+            if (Object.keys(botUsd).length) usdBalances[capability.id] = botUsd;
           }
         } catch (error: any) {
           console.error(
@@ -1222,6 +1284,105 @@ export const getUserBalance = async (req: Request, res: Response) => {
         }
       }
       return botIds;
+    })();
+
+    // Stellar and Solana use their own Ed25519 wallet keys, so their balances
+    // are read separately and join the same cumulative balance. Mainnet always
+    // counts. Testnet faucet wallets (friendbot / faucet.solana.com) count only
+    // while TESTNET_FAUCET_BALANCES is not "false"; set it to "false" once
+    // faucet testing is finished.
+    const nonEvmChains: string[] = [];
+    // Exact wallet each non-EVM balance came from; lets the client show or log
+    // the address instead of trusting an aggregate.
+    const walletAddresses: Record<string, string> = {};
+    const nonEvmWork = (async () => {
+      const includeTestnet = process.env.TESTNET_FAUCET_BALANCES === 'true' || (process.env.NODE_ENV !== 'production' && process.env.TESTNET_FAUCET_BALANCES !== 'false');
+      const readers: {
+        key: string;
+        read: () => Promise<{
+          address: string;
+          balances: { symbol: string; balance: string }[];
+        }>;
+      }[] = [
+        {
+          key: "stellar",
+          read: async () =>
+            getStellarBalances(
+              "mainnet",
+              (await resolveStellarAccount(user, "mainnet")).address,
+            ),
+        },
+        {
+          key: "solana",
+          read: async () =>
+            getSolanaBalances(
+              "mainnet",
+              (await resolveSolanaAccount(user, "mainnet")).address,
+            ),
+        },
+      ];
+      if (includeTestnet) {
+        readers.push(
+          {
+            key: "stellar-testnet",
+            read: async () =>
+              getStellarBalances(
+                "testnet",
+                (await resolveStellarAccount(user, "testnet")).address,
+              ),
+          },
+          {
+            key: "solana-testnet",
+            read: async () =>
+              getSolanaBalances(
+                "testnet",
+                (await resolveSolanaAccount(user, "testnet")).address,
+              ),
+          },
+        );
+      }
+      await Promise.all(
+        readers.map(async ({ key, read }) => {
+          try {
+            // Public Stellar/Solana RPCs can be slow or rate-limited. Each
+            // chain gets its own deadline so an unreachable faucet wallet can
+            // never stall the whole balance response past the client timeout.
+            const snapshot = await Promise.race([
+              read(),
+              new Promise<never>((_, reject) => {
+                const timer = setTimeout(
+                  () => reject(new Error("balance read timed out")),
+                  30_000,
+                );
+                timer.unref?.();
+              }),
+            ]);
+            walletAddresses[key] = snapshot.address;
+            const funded: Record<string, number> = {};
+            const fundedUsd: Record<string, number> = {};
+            let usd = 0;
+            for (const row of snapshot.balances) {
+              const amount = Number(row.balance);
+              if (!Number.isFinite(amount) || amount <= 0) continue;
+              funded[row.symbol] = amount;
+              const value = amount * (await getUsdRate(row.symbol));
+              if (value > 0) fundedUsd[row.symbol] = value;
+              usd += value;
+            }
+            if (!Object.keys(funded).length) return;
+            balances[key] = funded;
+            if (Object.keys(fundedUsd).length) usdBalances[key] = fundedUsd;
+            totalUSDValue += usd;
+            nonEvmChains.push(key);
+          } catch (error: any) {
+            // An unfunded or unreachable wallet never fails the read.
+            console.warn(
+              `Non-EVM balance unavailable for ${key}:`,
+              error?.message,
+            );
+          }
+        }),
+      );
     })();
 
     // Get balances for each primary chain
@@ -1276,11 +1437,16 @@ export const getUserBalance = async (req: Request, res: Response) => {
 
               // USD total: stables at $1, gas/volatile tokens at spot, others $0.
               const usdRate = await getUsdRate(token);
-              if (usdRate > 0) totalUSDValue += balanceInToken * usdRate;
+              if (usdRate > 0) {
+                totalUSDValue += balanceInToken * usdRate;
+                usdBalances[chain] = {
+                  ...usdBalances[chain],
+                  [token]: balanceInToken * usdRate,
+                };
+              }
             }
           } catch (error: any) {
             // Skip tokens that fail to fetch
-            console.error("Operation diagnostic");
           }
         }
 
@@ -1294,14 +1460,21 @@ export const getUserBalance = async (req: Request, res: Response) => {
     }));
 
     const botIds = await botWork;
+    await nonEvmWork;
 
     const balanceData = {
       walletAddress: user.walletAddress,
       totalUSDValue: Math.round(totalUSDValue * 100) / 100, // Round to 2 decimals
       balances,
+      usdBalances,
       chainsWithBalance: Object.keys(balances).length,
-      supportedChains: [...primaryChains, ...botIds],
+      supportedChains: [...primaryChains, ...botIds, ...nonEvmChains],
+      walletAddresses,
       note: "Balances shown for primary chains: Arbitrum (default), Base, Ethereum, and Celo",
+      testnetFaucetBalances: nonEvmChains.filter((chain) =>
+        chain.endsWith("-testnet"),
+      ),
+
       lastUpdated: new Date().toISOString(),
     };
 
@@ -1431,7 +1604,6 @@ export const getUserBalanceByChain = async (req: Request, res: Response) => {
       req.query.refresh === "true" ? null : await getCachedData(cacheKey);
 
     if (cachedBalance) {
-      console.log("Operation diagnostic");
       return res.json({
         success: true,
         message: `User balance retrieved successfully for ${chain} (cached)`,
@@ -1443,7 +1615,6 @@ export const getUserBalanceByChain = async (req: Request, res: Response) => {
       });
     }
 
-    console.log("Operation diagnostic");
 
     // Get supported tokens (incl. native gas token) for this specific chain
     const chainTokens = getBalanceTokens(chain as Chain);
@@ -1498,7 +1669,6 @@ export const getUserBalanceByChain = async (req: Request, res: Response) => {
           if (usdRate > 0) totalUSDValue += balanceInToken * usdRate;
         }
       } catch (error: any) {
-        console.error("Operation diagnostic");
       }
     }
 
@@ -1531,5 +1701,15 @@ export const getUserBalanceByChain = async (req: Request, res: Response) => {
         message: error.message || "An unexpected error occurred",
       },
     });
+  }
+};
+export const getMarketData = async (req: Request, res: Response) => {
+  try {
+    const raw = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+    const symbols = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const data = await getMarketSnapshot(symbols);
+    return res.json({ success: true, message: 'Market data retrieved', data });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: 'Failed to retrieve market data', data: null, error: { code: 'SERVER_ERROR', message: error?.message } });
   }
 };

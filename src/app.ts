@@ -22,14 +22,29 @@ import adminRoutes from './routes/adminRoutes';
 import transactionRoutes from './routes/transactionRoutes';
 import usdcRoutes from './routes/usdcRoutes';
 import liquidityRoutes from './routes/liquidityRoutes';
+import earnRoutes from './routes/earnRoutes';
+import earnAdminRoutes from './routes/earnAdminRoutes';
+import { startEarnReconciliation } from './earn/service';
 import rampRoutes from './routes/rampRoutes';
 import platformWalletRoutes from './routes/platformWalletRoutes';
 import botchainRoutes from './routes/botchainRoutes';
+import giftRoutes from './routes/giftRoutes';
+import tonRoutes from './routes/tonRoutes';
+import chainRoutes from './routes/chainRoutes';
+import stockRoutes from './stocks/routes';
 import verificationRoutes from './routes/verificationRoutes';
 import { authenticate } from './middleware/auth';
 import mongoose from 'mongoose';
 import { isChallengeCooldown } from './services/verificationChallenges';
 import { randomUUID } from 'node:crypto';
+// Production hygiene: silence console.log/debug/info noise (which bypasses the
+// pino redactor) in production. Errors/warnings remain visible for monitoring.
+if (process.env.NODE_ENV === 'production') {
+  const noop = () => {};
+  console.log = noop;
+  console.debug = noop;
+  console.info = noop;
+}
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -44,7 +59,7 @@ export function createApp() {
   app.use(express.json({ limit: '256kb' }), express.urlencoded({ extended: false, limit: '64kb' }), compression());
   app.use(auditRequests, csrfProtection);
   app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
+  app.use('/api', rateLimit({ windowMs: 15 * 60 * 1000, limit: 5000, standardHeaders: 'draft-8', legacyHeaders: false }));
   app.get('/api/health', (_req, res) => res.json({ success: true, data: { status: 'healthy', timestamp: new Date().toISOString() } }));
   app.get('/api/health/ready', (_req, res) => {
     const ready = mongoose.connection.readyState === 1;
@@ -65,6 +80,10 @@ export function createApp() {
   app.use('/api/transactions', transactionRoutes);
   app.use('/api/usdc', usdcRoutes);
   app.use('/api/botchain', botchainRoutes);
+  app.use('/api/gifts', giftRoutes);
+  app.use('/api/ton', tonRoutes);
+  app.use('/api/chains', chainRoutes);
+  app.use('/api/stocks', stockRoutes);
   app.use('/api/verifications', verificationRoutes);
   // Fiat routes need explicit enablement and their own configured treasury.
   const fiatGate: express.RequestHandler = (req, res, next) => {
@@ -77,6 +96,10 @@ export function createApp() {
   app.use('/api/mpesa', fiatGate, mpesaRoutes);
   app.use('/api/ramp', fiatGate, rampRoutes);
   app.use('/api/liquidity', liquidityRoutes);
+  // Earn: admin controls first so the administrator gate is never bypassed.
+  app.use('/api/earn/admin', authenticateSecurity, securityRole('administrator'), requireFreshSecurityMutation, earnAdminRoutes);
+  app.use('/api/earn', earnRoutes);
+  startEarnReconciliation();
   app.use('/api/platform-wallet', authenticateSecurity, securityRole('administrator'), requireFreshSecurityMutation, platformWalletRoutes);
   // Stellar is not provisioned on this backend. Return a stable envelope so the
   // shared wallet context does not spam AxiosError 404s on every auth load.

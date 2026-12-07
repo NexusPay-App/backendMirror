@@ -51,7 +51,7 @@ const integer = (value: string) =>
   BigInt(value) < 2n ** 256n;
 export function intentDigest(input: IntentTerms): string {
   if (
-    ![677, 8453, 42161].includes(input.chainId) ||
+    ![677, 8453, 42161, 5042].includes(input.chainId) ||
     ![input.wallet, input.recipient].every(isAddress) ||
     (input.token !== "native" && !isAddress(input.token))
   )

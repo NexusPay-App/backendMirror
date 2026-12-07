@@ -1,4 +1,5 @@
 import { redis } from '../config/redis';
+import { writeRequired } from './redis';
 
 const OTP_EXPIRY = 300; // 5 minutes in seconds
 const OTP_PREFIX = 'otp:';
@@ -38,7 +39,7 @@ export async function verifyOtp(phoneNumber: string, otp: string): Promise<boole
 export async function storeOtp(phoneNumber: string, otp: string): Promise<void> {
     try {
         const key = `${OTP_PREFIX}${phoneNumber}`;
-        await redis.set(key, otp, 'EX', OTP_EXPIRY);
+        await writeRequired(key, otp, OTP_EXPIRY);
     } catch (error) {
         console.error("Error storing OTP:");
         throw error;

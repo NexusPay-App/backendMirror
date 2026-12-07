@@ -5,6 +5,7 @@ import { User } from '../models/models';
 import { Escrow } from '../models/escrowModel';
 import { standardResponse, handleError } from '../services/utils';
 import { transferTokens, getWalletBalance } from '../services/wallet';
+import { FEE_CHAINS, resolveFeeChain } from '../config/chains';
 import config from '../config/env';
 
 /**
@@ -452,6 +453,17 @@ export const fundUserWallet = async (req: Request, res: Response) => {
 export const withdrawFeesToMainWallet = async (req: Request, res: Response) => {
   try {
     const { amount } = req.body;
+
+    // Fee sweeps only run on transfer-capable chains; reject dormant ones before any RPC.
+    const chain = resolveFeeChain(req.body.chain ?? req.body.chainName);
+    if (!chain) {
+      return res.status(400).json(standardResponse(
+        false,
+        'Unsupported fee chain',
+        null,
+        { code: 'INVALID_CHAIN', message: `Fee withdrawals are only supported on ${FEE_CHAINS.join(', ')}` }
+      ));
+    }
     
     // Get platform wallet details
     const mainWalletAddress = process.env.DEV_PLATFORM_WALLET_ADDRESS;
@@ -467,8 +479,8 @@ export const withdrawFeesToMainWallet = async (req: Request, res: Response) => {
       ));
     }
     
-    // Check fees wallet balance
-    const feesBalance = await getWalletBalance(feesWalletAddress);
+    // Check fees wallet balance on the chain being swept
+    const feesBalance = await getWalletBalance(feesWalletAddress, chain);
     
     // If amount not specified, use full balance
     const transferAmount = amount || feesBalance;
@@ -490,7 +502,7 @@ export const withdrawFeesToMainWallet = async (req: Request, res: Response) => {
       feesWalletPrivateKey,
       mainWalletAddress,
       transferAmount,
-      'celo'  // Default to Celo chain
+      chain
     );
     
     // Return success response
@@ -499,6 +511,7 @@ export const withdrawFeesToMainWallet = async (req: Request, res: Response) => {
       'Fees withdrawn to main wallet successfully',
       {
         amount: transferAmount,
+        chain,
         transactionHash: result.transactionHash,
         fromAddress: feesWalletAddress,
         toAddress: mainWalletAddress

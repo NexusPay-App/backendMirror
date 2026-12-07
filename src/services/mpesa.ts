@@ -144,18 +144,13 @@ const getAccessToken = async () => {
     try {
         // Only use cached token if it still has at least 5 minutes of validity
         if (cachedAccessToken.accessToken && cachedAccessToken.expiry > Date.now() + 300000) {
-            console.log("Operation diagnostic");
             return cachedAccessToken.accessToken;
         }
 
-        console.log("Operation diagnostic");
         
         // Create basic auth
         const auth = 'Basic ' + Buffer.from(config.MPESA_CONSUMER_KEY + ':' + config.MPESA_CONSUMER_SECRET).toString('base64');
         
-        // Log partial credentials (safely) for debugging
-        console.log(`Using consumer key: ${config.MPESA_CONSUMER_KEY ? '*****' + config.MPESA_CONSUMER_KEY.substr(-4) : 'undefined'}`);
-        console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
         
         // Make the token request with extensive error handling
         try {
@@ -185,12 +180,9 @@ const getAccessToken = async () => {
             // Log detailed error information
             console.error("🚨 M-Pesa token request failed");
             if (requestError.response) {
-                console.error("Operation diagnostic");
-                console.error("Operation diagnostic");
             } else if (requestError.request) {
                 console.error("No response received from M-Pesa API");
             } else {
-                console.error("Operation diagnostic");
             }
             
             // If the error is related to credentials
@@ -294,7 +286,6 @@ export const initiateB2C = async (amount: number, receiver: number, remarks: str
         console.log(`- Using shortcode: ${shortcode}`);
         console.log(`- Receiver: ${receiver}`);
         console.log(`- Amount: ${amount}`);
-        console.log("Operation diagnostic");
         console.log(`- Initiator Name: ${config.MPESA_INITIATOR_NAME || 'testapi'}`);
 
         const b2cData = {
@@ -311,7 +302,6 @@ export const initiateB2C = async (amount: number, receiver: number, remarks: str
             "Occasion": "Payment",
         };
 
-        console.log("Operation diagnostic");
 
         // Use direct axios call to the correct B2C endpoint
         const response = await axios({
@@ -325,14 +315,12 @@ export const initiateB2C = async (amount: number, receiver: number, remarks: str
             timeout: config.MPESA_REQUEST_TIMEOUT
         });
 
-        console.log("Operation diagnostic");
         return response.data;
 
     } catch (error: any) {
         console.error(`❌ Error in B2C transaction:`, error);
         
         if (error.response?.data) {
-            console.error("Operation diagnostic");
         }
         
         throw error;
@@ -376,7 +364,6 @@ export const initiateB2BPaybill = async (
       throw new Error("Missing MPESA_SECURITY_CREDENTIAL for B2B transactions");
     }
 
-    console.log("Operation diagnostic");
 
     const response = await axios({
       method: 'post',
@@ -389,7 +376,6 @@ export const initiateB2BPaybill = async (
       timeout: config.MPESA_REQUEST_TIMEOUT
     });
 
-    console.log("Operation diagnostic");
 
     return response.data;
   } catch (error: any) {
@@ -588,7 +574,6 @@ export const initiateSTKPush = async (
             // Get fresh token for each attempt
             const freshToken = await getAccessToken();
             
-            console.log("Operation diagnostic");
             
             // Use direct axios call for better control and debugging
             const response = await axios({
@@ -621,7 +606,6 @@ export const initiateSTKPush = async (
             // Query the transaction status
             let queryData;
             try {
-                console.log("Operation diagnostic");
                 queryData = await mpesaExpressQuery(
                     client, 
                     stkData.BusinessShortCode, 
@@ -658,8 +642,6 @@ export const initiateSTKPush = async (
             
             // Log detailed response information if available
             if (error.response) {
-                console.error("Operation diagnostic");
-                console.error("Operation diagnostic");
                 
                 // Handle auth errors specifically
                 if (error.response.status === 404 && 

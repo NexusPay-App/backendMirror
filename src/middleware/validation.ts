@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { AnyZodObject, ZodError } from 'zod';
+import { ZodError, type ZodType } from 'zod';
 import { validationResult, ValidationChain } from 'express-validator';
 import { standardResponse } from '../services/utils';
 
@@ -8,7 +8,7 @@ import { standardResponse } from '../services/utils';
  * @param schema Zod schema for validation
  * @returns Middleware function
  */
-export const validate = (schema: AnyZodObject | ValidationChain[]) => async (
+export const validate = (schema: ZodType | ValidationChain[]) => async (
   req: Request,
   res: Response,
   next: NextFunction
@@ -77,7 +77,7 @@ export const validate = (schema: AnyZodObject | ValidationChain[]) => async (
           null,
           {
             code: 'VALIDATION_ERROR',
-            details: error.errors.map(err => ({
+            details: error.issues.map(err => ({
               field: err.path.join('.'),
               message: err.message
             }))

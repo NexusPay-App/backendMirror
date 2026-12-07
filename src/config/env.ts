@@ -1,4 +1,6 @@
 import { chains } from './chains';
+import { assertStockProductionConfig } from '../stocks/productionGuard';
+import { validateEarnEnvironment } from '../earn/environment';
 import { tokenConfigs } from './tokens';
 // src/config/env.ts
 import dotenv from "dotenv"
@@ -12,6 +14,11 @@ if (process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test' && 
 }
 
 export function validateEnvironment() {
+    // Refuse to start rather than serve tokenized stocks with unsafe switches on.
+    assertStockProductionConfig();
+    // Earn fails closed: every enabled chain/protocol must have a reachable RPC,
+    // bundler and gas-token contract configured, or boot names the variable.
+    validateEarnEnvironment();
     const productionMongoUrl = process.env.DEV_MONGO_URL || process.env.PROD_MONGO_URL || process.env.MONGODB_URI;
     const required = ['JWT_SECRET', 'THIRDWEB_SECRET_KEY'];
     if (process.env.NODE_ENV === 'production') {

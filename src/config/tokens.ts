@@ -89,6 +89,12 @@ export const tokenConfigs: TokenConfigurations = {
     },
     aurora: {
         USDC: { symbol: 'USDC', decimals: 6, address: '0xB12BFcA5A55806AaF64E99521918A4bf0fC40802', name: 'USD Coin' }
+    },
+    // Arc: USDC is both the gas token (native, 18 decimals) and an ERC-20
+    // (6 decimals) behind Circle's facade contract. Sends/mpesa use the facade;
+    // the native balance equals the facade balance 1:1.
+    arc: {
+        USDC: { symbol: 'USDC', decimals: 6, address: '0x3600000000000000000000000000000000000000', name: 'USD Coin' }
     }
 };
 

@@ -4,7 +4,7 @@ import { EvmPaymentError } from './evmPaymentErrors';
 
 export function isAlchemyBundler(url?: string) {
   if (!url) return false;
-  return ['base-mainnet.g.alchemy.com', 'arb-mainnet.g.alchemy.com', 'eth-mainnet.g.alchemy.com'].includes(new URL(url).hostname);
+  return ['base-mainnet.g.alchemy.com', 'arb-mainnet.g.alchemy.com', 'eth-mainnet.g.alchemy.com', 'arc-mainnet.g.alchemy.com'].includes(new URL(url).hostname);
 }
 
 // Provider errors can contain the credential-bearing URL. Never return or log them.
@@ -41,7 +41,11 @@ export async function alchemyGasFees(options: SmartWalletOptions, client: Thirdw
   // Use the bundler's priority-fee floor, including account deployment. The
   // explicit values are shared by estimation and submission; no paymaster.
   const maxPriorityFeePerGas = (hexNumber(priority) * 125n + 99n) / 100n;
-  const maxFeePerGas = hexNumber(block?.baseFeePerGas) * 2n + maxPriorityFeePerGas;
+  let maxFeePerGas = hexNumber(block?.baseFeePerGas) * 2n + maxPriorityFeePerGas;
+  // Arc rejects txs whose fee cap sits under a 20 gwei floor. The cap only
+  // bounds what may be paid (actual cost stays baseFee + priority), so raising
+  // it for Arc changes no economic outcome on any network.
+  if (options.chain.id === 5042 && maxFeePerGas < 20_000_000_000n) maxFeePerGas = 20_000_000_000n;
   return { maxFeePerGas, maxPriorityFeePerGas };
 }
 

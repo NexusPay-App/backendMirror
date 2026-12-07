@@ -83,7 +83,6 @@ export class LiquidityService {
             }
             
             actualChain = foundChain;
-            console.log("Operation diagnostic");
         }
 
         // Check if user exists
@@ -436,7 +435,6 @@ export class LiquidityService {
             }
 
             await LiquidityProvider.deleteOne({ _id: positionId });
-            console.log("Operation diagnostic");
         } catch (error) {
             console.error('Error deleting position:', error);
             throw error;

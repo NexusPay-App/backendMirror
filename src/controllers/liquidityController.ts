@@ -267,7 +267,6 @@ export const initiateWithdrawal = async (req: Request, res: Response): Promise<R
         
         // Log OTP for testing purposes
         console.log('\n======================================');
-        console.log("Operation diagnostic");
         console.log('======================================\n');
         
         try {
@@ -275,7 +274,6 @@ export const initiateWithdrawal = async (req: Request, res: Response): Promise<R
             const smsSent = await SMSService.sendOTP(phoneNumber, otp, 'withdrawal');
             
             if (!smsSent) {
-                console.log("Operation diagnostic");
                 return res.json({
                     success: false,
                     message: "Failed to send OTP via SMS, but check server logs for OTP code",
@@ -295,7 +293,6 @@ export const initiateWithdrawal = async (req: Request, res: Response): Promise<R
             });
         } catch (error) {
             console.error("❌ Error sending SMS OTP:");
-            console.log("Operation diagnostic");
             return handleError(error, res, "Failed to send withdrawal verification code. Please check server logs for OTP.");
         }
 

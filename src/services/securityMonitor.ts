@@ -84,7 +84,7 @@ export async function monitorChain(input: {
   monitorAuthorityEvents?: boolean;
 }) {
   if (
-    ![677, 8453, 42161].includes(input.chainId) ||
+    ![677, 8453, 42161, 5042].includes(input.chainId) ||
     !Number.isSafeInteger(input.startBlock) ||
     input.startBlock < 0 ||
     !Number.isSafeInteger(input.confirmations) ||

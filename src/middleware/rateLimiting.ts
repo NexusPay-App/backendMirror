@@ -101,7 +101,6 @@ export const amountBasedLimiting = async (req: Request, res: Response, next: Nex
         
         if (amount >= LARGE_AMOUNT_THRESHOLD) {
             // For now, just log large amounts - can implement Redis-based limiting later
-            console.log("Operation diagnostic");
         }
         
         next();
@@ -137,7 +136,7 @@ export const performanceMonitoring = (req: Request, res: Response, next: NextFun
  */
 export const balanceQueryLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute window
-    max: 30, // 30 balance requests per minute per user
+    max: 120, // 120 balance requests per minute per user
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req: Request) => {
@@ -159,7 +158,7 @@ export const balanceQueryLimiter = rateLimit({
  */
 export const transactionHistoryLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute window
-    max: 20, // 20 transaction history requests per minute per user
+    max: 120, // 120 transaction history requests per minute per user
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req: Request) => {
@@ -181,7 +180,7 @@ export const transactionHistoryLimiter = rateLimit({
  */
 export const publicDashboardLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute window
-    max: 60, // 60 feed requests per minute per IP
+    max: 300, // 300 feed requests per minute per IP
     standardHeaders: true,
     legacyHeaders: false,
     keyGenerator: (req: Request) => ipKeyGenerator(req.ip || 'unknown'),

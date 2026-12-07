@@ -1,5 +1,5 @@
 jest.mock('../src/services/auth', () => ({ client: { clientId: 'fixture' } }));
-jest.mock('../src/config/env', () => ({ __esModule: true, default: { base: { chainId: 8453 }, arbitrum: { chainId: 42161 }, celo: { chainId: 42220 } } }));
+jest.mock('../src/config/env', () => ({ __esModule: true, default: { base: { chainId: 8453 }, arbitrum: { chainId: 42161 }, celo: { chainId: 42220 }, arc: { chainId: 5042 } } }));
 jest.mock('thirdweb', () => ({
   defineChain: jest.fn(value => typeof value === 'number' ? { id: value } : value),
   getContract: jest.fn(value => value), getRpcClient: jest.fn(() => ({})), readContract: jest.fn(),
@@ -82,5 +82,33 @@ test('provider errors do not leak signed payloads or secrets', () => {
   const failure = evmPaymentError(new Error('401 Mainnets not enabled; secret-key=secret'), 'Base');
   expect(failure).toMatchObject({ code: 'PAYMENT_PROVIDER_UNAVAILABLE', status: 503 });
   expect(failure.message).not.toContain('secret');
-  expect(evmPaymentError(new Error('unexpected provider payload secret'), 'Base').message).not.toContain('secret');
+  // Unclassified text may appear only as a short sanitized excerpt (no URLs/keys).
+  const unclassified = evmPaymentError(new Error('unexpected provider payload'), 'Base');
+  expect(unclassified.code).toBe('PAYMENT_STATUS_UNCERTAIN');
+  expect(unclassified.message).toContain('unexpected provider payload');
+  expect(unclassified.message).not.toContain('https://');
+});
+test('arc amount and fee share one native USDC pot', async () => {
+  // 1 USDC (6-dec) + 0.0001 fee must fit in the 18-dec native balance.
+  // With the old fee-only check this would pass — the scaling is the test.
+  (eth_getBalance as jest.Mock).mockResolvedValue(1_000_000_000_000_000n);
+  (estimateUserOpGasCost as jest.Mock).mockResolvedValue({ wei: 100_000_000_000_000n, ether: '0.0001' });
+  await expect(sendToken('0xrecipient', '1', 'arc', 'fixture-not-a-key', 'USDC', '0xsender')).rejects.toMatchObject({ code: 'INSUFFICIENT_GAS' });
+  expect(sendTransaction).not.toHaveBeenCalled();
+});
+test('arc sends succeed when the shared USDC pot covers amount plus fee', async () => {
+  (eth_getBalance as jest.Mock).mockResolvedValue(2_000_000_000_000_000n);
+  (estimateUserOpGasCost as jest.Mock).mockResolvedValue({ wei: 100_000_000_000_000n, ether: '0.0001' });
+  await expect(sendToken('0xrecipient', '0.001', 'arc', 'fixture-not-a-key', 'USDC', '0xsender')).resolves.toEqual({ transactionHash: '0xreceipt' });
+  expect(sendTransaction).toHaveBeenCalledTimes(1);
+});
+test('arc zero-balance error names USDC, not ETH', async () => {
+  (eth_getBalance as jest.Mock).mockResolvedValue(0n);
+  await expect(sendToken('0xrecipient', '1', 'arc', 'fixture-not-a-key', 'USDC', '0xsender')).rejects.toMatchObject({
+    code: 'INSUFFICIENT_GAS',
+    message: expect.stringContaining('Add USDC on Arc'),
+  });
+  await expect(sendToken('0xrecipient', '1', 'arc', 'fixture-not-a-key', 'USDC', '0xsender')).rejects.toMatchObject({
+    message: expect.not.stringContaining('cannot pay this fee'),
+  });
 });
