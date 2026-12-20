@@ -207,7 +207,15 @@ async function main() {
   }
 
   const fetchedAt = new Date().toISOString().slice(0, 10);
-  const content = render(parse(html), fetchedAt);
+  let content;
+  try {
+    content = render(parse(html), fetchedAt);
+  } catch (error) {
+    const message = `Could not parse restricted-country list from ${SOURCE}: ${error instanceof Error ? error.message : error}`;
+    if (args.has('--check') || !existing) throw new Error(message);
+    console.warn(`${message}\nKeeping the committed list from ${previousDate ?? 'an earlier refresh'}.`);
+    return;
+  }
   const withoutDate = text => text.replace(/^( \* Fetched: |export const RESTRICTED_COUNTRIES_FETCHED_AT = ')[^'\n]*'?.*$/gm, '');
 
   if (args.has('--check')) {
