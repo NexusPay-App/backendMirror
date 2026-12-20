@@ -133,7 +133,8 @@ async function executeSolana(
     seed.fill(0);
   }
 
-  const rpc = process.env.SOLANA_RPC_URL_MAINNET || 'https://api.mainnet-beta.solana.com';
+  const rpc = process.env.SOLANA_RPC_URL_MAINNET?.trim();
+  if (!rpc) throw new Error('SOLANA_RPC_URL_MAINNET is not set; Solana Earn is unavailable');
   const connection = new Connection(rpc, 'confirmed');
   let signature: string;
   try {

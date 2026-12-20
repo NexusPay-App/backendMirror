@@ -4,7 +4,9 @@ import { EarnRegistryError } from '../earn/registry';
 import { EarnRejection } from '../earn/riskControls';
 import {
   EARN_DISCLOSURE,
+  acknowledgeEarnDisclosure,
   deposit,
+  earnDisclosureAckStatus,
   earnStatus,
   getVault,
   history,
@@ -111,6 +113,24 @@ export async function listEarnHistory(req: Request, res: Response) {
 
 export async function earnDisclosure(_req: Request, res: Response) {
   return res.json({ success: true, data: EARN_DISCLOSURE });
+}
+
+export async function getEarnDisclosureAck(req: Request, res: Response) {
+  try {
+    const data = await earnDisclosureAckStatus(userId(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return fail(res, error);
+  }
+}
+
+export async function acceptEarnDisclosure(req: Request, res: Response) {
+  try {
+    const data = await acknowledgeEarnDisclosure(userId(req));
+    return res.json({ success: true, data });
+  } catch (error) {
+    return fail(res, error);
+  }
 }
 
 export async function earnConfiguration(_req: Request, res: Response) {

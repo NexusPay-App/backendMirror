@@ -14,6 +14,7 @@ import {
 } from "../middleware/securityControls";
 import { VerifiedSession } from "../models/verifiedSession";
 import { User } from "../models/models";
+import { standardResponse } from "../services/utils";
 import { securityStore } from "../models/security";
 import { clearSessionCookie, revokeUserSessions } from "../services/sessions";
 import { auditEvent } from "../services/securityAudit";
@@ -24,13 +25,19 @@ import {
 
 const router = Router();
 router.use(authenticate);
-router.get(["/me", "/profile"], (req, res) =>
+router.get(["/me", "/profile"], async (req, res) => {
+  const store = await securityStore();
+  const hasPasskey = !!(await store.Credential.exists({
+    principalId: String(req.user._id),
+    scope: "customer",
+  }));
   res.json({
     success: true,
     data: {
       user: {
         id: String(req.user._id),
         name: req.user.name,
+        username: req.user.username,
         email: req.user.email,
         phoneNumber: req.user.phoneNumber,
         walletAddress: req.user.walletAddress,
@@ -41,12 +48,109 @@ router.get(["/me", "/profile"], (req, res) =>
         isPhoneVerified: req.user.isPhoneVerified,
         isEmailVerified: req.user.isEmailVerified,
         hasPassword: !!req.user.password,
+        hasPasskey,
         authMethods: req.user.authMethods,
       },
       sessionActive: true,
     },
-  }),
-);
+  });
+});
+router.get('/username/suggestions', async (req, res) => {
+  try {
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json(standardResponse(false, 'User not found'));
+    const emailLocal = String(user.email || '').split('@')[0];
+    const name = String(user.name || emailLocal || 'user');
+    const parts = name.trim().split(/\s+/);
+    const first = parts[0] || '';
+    const last = parts.length > 1 ? parts[parts.length - 1] : '';
+    const clean = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 20);
+    const bases = [
+      clean(first + (last ? '.' + last : '')),
+      clean(emailLocal),
+      clean(first + 'pay'),
+    ];
+    const suggestions: string[] = [];
+    for (const base of bases) {
+      let h = base || 'user';
+      if (h.length < 3) h = (h + 'user').slice(0, 20);
+      let candidate = h;
+      let i = 0;
+      while (await User.findOne({ username: candidate, _id: { $ne: user._id } })) {
+        i += 1;
+        candidate = (h + i).slice(0, 20);
+        if (i > 99) break;
+      }
+      if (!suggestions.includes(candidate)) suggestions.push(candidate);
+      if (suggestions.length >= 3) break;
+    }
+    // Ensure 3 suggestions
+    let counter = 1;
+    while (suggestions.length < 3) {
+      const base = clean(first) || 'user';
+      let candidate = (base + counter).slice(0, 20);
+      while (await User.findOne({ username: candidate, _id: { $ne: user._id } })) {
+        counter += 1;
+        candidate = (base + counter).slice(0, 20);
+      }
+      if (!suggestions.includes(candidate)) suggestions.push(candidate);
+      counter += 1;
+    }
+    return res.json(standardResponse(true, 'Suggestions generated', { suggestions: suggestions.slice(0, 3) }));
+  } catch (error) {
+    return res.status(500).json(standardResponse(false, 'Failed to generate suggestions'));
+  }
+});
+
+router.get('/username/check', async (req, res) => {
+  try {
+    const handle = String(req.query.handle || '').toLowerCase().trim();
+    if (!/^[a-z0-9.]{3,20}$/.test(handle)) {
+      return res.json(standardResponse(true, 'Invalid handle', { available: false, reason: 'invalid' }));
+    }
+    const exists = await User.findOne({ username: handle });
+    return res.json(standardResponse(true, 'Checked', { available: !exists }));
+  } catch (error) {
+    return res.status(500).json(standardResponse(false, 'Failed to check handle'));
+  }
+});
+
+router.post('/username/claim', async (req, res) => {
+  try {
+    const handle = String(req.body?.handle || '').toLowerCase().trim();
+    if (!/^[a-z0-9.]{3,20}$/.test(handle)) {
+      return res.status(400).json(standardResponse(false, 'Invalid handle format'));
+    }
+    const taken = await User.findOne({ username: handle, _id: { $ne: req.user._id } });
+    if (taken) {
+      return res.status(409).json(standardResponse(false, 'Username already taken'));
+    }
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json(standardResponse(false, 'User not found'));
+    user.username = handle;
+    await user.save();
+    return res.json(standardResponse(true, 'Username claimed', { username: handle }));
+  } catch (error) {
+    return res.status(500).json(standardResponse(false, 'Failed to claim username'));
+  }
+});
+
+router.post('/settings/set-pin', async (req, res) => {
+  try {
+    const pin = String(req.body?.pin || '');
+    if (!/^\d{6}$/.test(pin)) {
+      return res.status(400).json(standardResponse(false, 'PIN must be 6 digits'));
+    }
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json(standardResponse(false, 'User not found'));
+    user.password = pin;
+    await user.save();
+    return res.json(standardResponse(true, 'PIN set'));
+  } catch (error) {
+    return res.status(500).json(standardResponse(false, 'Failed to set PIN'));
+  }
+});
+
 router.post(
   "/reauth",
   persistentLimit("reauth", 10),

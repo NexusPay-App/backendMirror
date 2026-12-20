@@ -18,7 +18,7 @@ export const PROTOCOL_CHAINS: Readonly<Record<EarnProtocol, readonly EarnChain[]
 
 /** Which assets each protocol is allowed to serve. */
 export const PROTOCOL_ASSETS: Readonly<Record<EarnProtocol, readonly EarnAsset[]>> = Object.freeze({
-  'jupiter-lend': ['USDC', 'USDT'],
+  'jupiter-lend': ['USDC'],
   'aave-v3': ['USDC', 'USDT'],
   morpho: ['USDC', 'USDT'],
   'blend-v2': ['USDC'],

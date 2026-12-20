@@ -26,7 +26,8 @@ export type EarnRejectionCode =
   | 'ABOVE_VAULT_CAP'
   | 'ABOVE_PROTOCOL_CAP'
   | 'INVALID_AMOUNT'
-  | 'INVALID_REQUEST';
+  | 'INVALID_REQUEST'
+  | 'DISCLOSURE_NOT_ACKNOWLEDGED';
 
 export class EarnRejection extends Error {
   constructor(

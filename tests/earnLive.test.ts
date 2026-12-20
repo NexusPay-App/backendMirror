@@ -43,18 +43,6 @@ describe('live vault reads (mainnet)', () => {
     },
   );
 
-  test.each(byProtocol('morpho').map(entry => [entry.id, entry.chain] as const))(
-    'Morpho %s reads live vault state on %s',
-    async (vaultId, chain) => {
-      const vault = await earnAdapters.require(chain, 'morpho').getVault(vaultId);
-      expect(vault.status).toBe('active');
-      expect(vault.apy.total).toBeGreaterThan(0);
-      expect(vault.tvlUsd).toBeGreaterThan(0);
-      // Morpho publishes no scalar liquidity figure; the adapter must say so.
-      expect(vault.availableLiquidityUsd).toBeNull();
-    },
-  );
-
   test.each(byProtocol('jupiter-lend').map(entry => [entry.id, entry.asset] as const))(
     'Jupiter Lend %s reads a live rate for %s',
     async (vaultId, asset) => {
@@ -85,35 +73,10 @@ describe('live vault reads (mainnet)', () => {
     expect(vault.availableLiquidityUsd!).toBeLessThanOrEqual(vault.tvlUsd);
   });
 
-  test.each(byProtocol('arc-erc4626').map(entry => [entry.id, entry.asset] as const))(
-    'Arc ERC-4626 %s reads live vault state on Arc mainnet for %s',
-    async (vaultId, asset) => {
-      const vault = await earnAdapters.require('arc', 'arc-erc4626').getVault(vaultId);
-      expect(vault.asset).toBe(asset);
-      // Status comes from the on-chain maxDeposit() read only: never assumed
-      // open, and never reported active without that read succeeding.
-      expect(['active', 'paused']).toContain(vault.status);
-      // ERC-4626 publishes no rate, so the adapter must report none.
-      expect(vault.apy).toBeNull();
-      expect(vault.tvlUsd).toBeGreaterThan(0);
-      expect(vault.availableLiquidityUsd).toBeNull();
-    },
-  );
-
   test('every registry vault is served by a registered adapter', () => {
     for (const entry of VERIFIED_VAULTS) {
       expect(earnAdapters.get(entry.chain, entry.protocol)).toBeDefined();
     }
   });
 
-  test('the Arc vault rejects a deposit from a user with no wallet', async () => {
-    await expect(
-      earnAdapters.require('arc', 'arc-erc4626').prepareDeposit({
-        userId: '000000000000000000000000',
-        vaultId: 'arc-erc4626-arc-usdc',
-        amount: '10',
-        idempotencyKey: 'earn:live-test',
-      }),
-    ).rejects.toThrow();
-  });
 });

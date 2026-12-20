@@ -28,7 +28,7 @@ jest.setTimeout(120_000);
 /** A fresh address that has never held anything, so the shortfall is real. */
 const EMPTY_WALLET = `0x${'9f'.repeat(20)}` as Address;
 
-const EVM_CHAINS: EarnChain[] = ['ethereum', 'base', 'arbitrum', 'arc'];
+const EVM_CHAINS: EarnChain[] = ['base', 'arbitrum'];
 
 function approveOnly(chain: EarnChain) {
   const entry = VERIFIED_VAULTS.find(vault => vault.chain === chain && vault.asset === 'USDC')!;
@@ -47,9 +47,7 @@ function approveOnly(chain: EarnChain) {
 
 describe('gas messages', () => {
   test.each([
-    ['arc', /USDC/],
     ['base', /ETH/],
-    ['ethereum', /ETH/],
     ['arbitrum', /ETH/],
     ['solana', /SOL/],
     ['stellar', /XLM/],
@@ -82,10 +80,4 @@ describe('live gas estimates', () => {
     expect(coverage.feeWei).toBeGreaterThan(0n);
   });
 
-  test('Arc native balance is USDC (18-decimal gas token)', async () => {
-    const vault = VERIFIED_VAULTS.find(entry => entry.chain === 'arc')!;
-    const balance = await nativeBalance('arc', vault.vaultAddress as Address);
-    expect(balance).toBeGreaterThan(0n);
-    expect(Number(formatWei(balance))).toBeGreaterThan(0);
-  });
 });

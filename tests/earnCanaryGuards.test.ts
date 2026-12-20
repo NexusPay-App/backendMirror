@@ -80,7 +80,7 @@ describe('earn canary guards (no transactions are broadcast)', () => {
 
   test('refuses a pair that has no verified vault', () => {
     expect(() => canaryVault('arbitrum', 'morpho')).toThrow(CanaryRefused);
-    expect(canaryVault('arc', 'arc-erc4626').id).toBe('arc-erc4626-arc-usdc');
+    expect(canaryVault('base', 'aave-v3').id).toBe('aave-v3-base-usdc');
   });
 
   test('refuses a paused or low-liquidity vault', () => {

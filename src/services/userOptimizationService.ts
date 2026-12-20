@@ -131,11 +131,13 @@ export class UserOptimizationService {
     email?: string;
     password?: string;
     googleId?: string;
+    name?: string;
     authMethods: string[];
   }): Promise<any> {
     try {
       const newUser = new User({
         ...userData,
+        name: userData.name,
         walletStatus: 'pending',
         role: 'user',
         isVerified: userData.authMethods.includes('google') || false,

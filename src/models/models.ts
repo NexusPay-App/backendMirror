@@ -45,6 +45,7 @@ export interface IUser extends Document {
   isUnified: boolean;
   role?: string;
   googleId?: string;
+  username?: string;
   authMethods: ('phone' | 'email' | 'google')[];
   createdAt: Date;
   lastLoginAt?: Date;
@@ -135,6 +136,14 @@ const userSchema: Schema = new Schema({
     type: String,
     sparse: true,
     unique: true
+  },
+  username: {
+    type: String,
+    unique: true,
+    sparse: true,
+    lowercase: true,
+    trim: true,
+    match: /^[a-z0-9.]{3,20}$/
   },
   authMethods: [{
     type: String,

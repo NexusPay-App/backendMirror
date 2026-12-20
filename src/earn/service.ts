@@ -1,5 +1,6 @@
 import { logger } from '../config/logger';
 import { User } from '../models/models';
+import { EarnDisclosureAck } from '../models/earnDisclosureAck';
 import { earnAdapters } from './adapters';
 import { registerEarnAdapters } from './adapters/index';
 import { executePrepared } from './executor';
@@ -257,8 +258,34 @@ async function loadSigner(userId: string) {
   return user;
 }
 
+export async function earnDisclosureAckStatus(userId: string) {
+  const row = await EarnDisclosureAck.findOne({ userId, version: EARN_DISCLOSURE.version }).lean();
+  return {
+    version: EARN_DISCLOSURE.version,
+    acknowledged: Boolean(row),
+    acknowledgedAt: row?.acknowledgedAt ? new Date(row.acknowledgedAt).toISOString() : null,
+  };
+}
+
+export async function acknowledgeEarnDisclosure(userId: string) {
+  await EarnDisclosureAck.updateOne(
+    { userId, version: EARN_DISCLOSURE.version },
+    { $setOnInsert: { acknowledgedAt: new Date() } },
+    { upsert: true },
+  );
+  return earnDisclosureAckStatus(userId);
+}
+
 export async function deposit(userId: string, input: ActionInput) {
   assertBetaAccess(userId);
+  const acked = await EarnDisclosureAck.findOne({ userId, version: EARN_DISCLOSURE.version }).lean();
+  if (!acked) {
+    throw new EarnRejection(
+      'DISCLOSURE_NOT_ACKNOWLEDGED',
+      'Read and accept the Earn disclosure before your first deposit.',
+      409,
+    );
+  }
   const amount = validateAmount(input.amount);
   const idempotencyKey = validateIdempotencyKey(input.idempotencyKey);
   const entry = getRegistryEntry(input.vaultId);

@@ -2,10 +2,12 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { authenticate } from '../middleware/auth';
 import {
+  acceptEarnDisclosure,
   createEarnDeposit,
   createEarnWithdraw,
   earnConfiguration,
   earnDisclosure,
+  getEarnDisclosureAck,
   getEarnVault,
   listEarnHistory,
   listEarnPositions,
@@ -22,6 +24,7 @@ const router = Router();
 const moneyLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
   limit: 12,
+  keyGenerator: (req) => String(req.user?._id || 'anonymous'),
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: {
@@ -40,6 +43,8 @@ router.get('/positions', listEarnPositions);
 router.get('/history', listEarnHistory);
 router.get('/status', earnConfiguration);
 router.get('/disclosure', earnDisclosure);
+router.get('/disclosure/ack', getEarnDisclosureAck);
+router.post('/disclosure/ack', acceptEarnDisclosure);
 router.post('/deposit', moneyLimiter, createEarnDeposit);
 router.post('/withdraw', moneyLimiter, createEarnWithdraw);
 

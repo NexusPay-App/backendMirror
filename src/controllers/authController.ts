@@ -729,6 +729,8 @@ export const googleAuth = async (req: Request, res: Response) => {
                     sessionActive: true,
                     user: {
                         id: existingUser._id,
+                        name: existingUser.name,
+                        username: existingUser.username,
                         email: existingUser.email,
                         phoneNumber: existingUser.phoneNumber,
                         walletAddress: existingUser.walletAddress,
@@ -738,7 +740,8 @@ export const googleAuth = async (req: Request, res: Response) => {
                         isEmailVerified: existingUser.isEmailVerified,
                         authMethods: existingUser.authMethods,
                         hasPassword: !!existingUser.password,
-                        hasPhoneNumber: !!existingUser.phoneNumber
+                        hasPhoneNumber: !!existingUser.phoneNumber,
+                        isNewUser: false
                     }
                 }
             ));
@@ -748,6 +751,7 @@ export const googleAuth = async (req: Request, res: Response) => {
         const newUser = await UserOptimizationService.createPersonalAccount({
             email: googleUser.email,
             googleId: googleUser.id,
+            name: googleUser.name,
             authMethods: ['google']
         });
 
@@ -760,19 +764,22 @@ export const googleAuth = async (req: Request, res: Response) => {
             "Google sign up successful",
             {
                 sessionActive: true,
-                user: {
-                    id: newUser._id,
-                    email: newUser.email,
-                    phoneNumber: newUser.phoneNumber,
-                    walletAddress: newUser.walletAddress,
-                    role: newUser.role,
-                    isVerified: newUser.isVerified,
-                    isPhoneVerified: newUser.isPhoneVerified,
-                    isEmailVerified: newUser.isEmailVerified,
-                    authMethods: newUser.authMethods,
-                    hasPassword: false,
-                    hasPhoneNumber: false
-                }
+                                    user: {
+                        id: newUser._id,
+                        name: newUser.name,
+                        username: newUser.username,
+                        email: newUser.email,
+                        phoneNumber: newUser.phoneNumber,
+                        walletAddress: newUser.walletAddress,
+                        role: newUser.role,
+                        isVerified: newUser.isVerified,
+                        isPhoneVerified: newUser.isPhoneVerified,
+                        isEmailVerified: newUser.isEmailVerified,
+                        authMethods: newUser.authMethods,
+                        hasPassword: false,
+                        hasPhoneNumber: false,
+                        isNewUser: true
+                    }
             }
         ));
 

@@ -172,14 +172,10 @@ export function chainProtocolEnablement(
 /** Every chain/protocol pair that is currently enabled. */
 export function enabledChainProtocols(now: Date = new Date()): { chain: EarnChain; protocol: EarnProtocol }[] {
   const pairs: { chain: EarnChain; protocol: EarnProtocol }[] = [
-    { chain: 'ethereum', protocol: 'aave-v3' },
     { chain: 'base', protocol: 'aave-v3' },
     { chain: 'arbitrum', protocol: 'aave-v3' },
-    { chain: 'ethereum', protocol: 'morpho' },
-    { chain: 'base', protocol: 'morpho' },
     { chain: 'solana', protocol: 'jupiter-lend' },
     { chain: 'stellar', protocol: 'blend-v2' },
-    { chain: 'arc', protocol: 'arc-erc4626' },
   ];
   return pairs.filter(pair => chainProtocolEnablement(pair.chain, pair.protocol, now).enabled);
 }

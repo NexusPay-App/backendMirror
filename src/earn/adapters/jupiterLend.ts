@@ -222,19 +222,23 @@ export class JupiterLendAdapter implements EarnAdapter {
   }
 
   async getTransactionStatus(signature: string): Promise<EarnTransactionStatus> {
-    try {
-      const { Connection } = await import('@solana/web3.js');
-      const connection = new Connection(solanaRpc(), 'confirmed');
-      const result = await connection.getSignatureStatuses([signature]);
-      const status = result.value[0];
-      if (!status) return 'pending';
-      if (status.err) return 'failed';
-      return status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized'
-        ? 'confirmed'
-        : 'pending';
-    } catch {
-      return 'pending';
+    const { Connection } = await import('@solana/web3.js');
+    const connection = new Connection(solanaRpc(), 'confirmed');
+    // A single transient RPC failure must not be reported as a permanent failure.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const result = await connection.getSignatureStatuses([signature]);
+        const status = result.value[0];
+        if (!status) return 'pending';
+        if (status.err) return 'failed';
+        return status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized'
+          ? 'confirmed'
+          : 'pending';
+      } catch {
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+      }
     }
+    return 'pending';
   }
 
   explorerUrl(hash: string): string {
