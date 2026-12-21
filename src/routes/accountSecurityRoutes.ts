@@ -27,10 +27,12 @@ const router = Router();
 router.use(authenticate);
 router.get(["/me", "/profile"], async (req, res) => {
   const store = await securityStore();
-  const hasPasskey = !!(await store.Credential.exists({
+  const hasCredential = !!(await store.Credential.exists({
     principalId: String(req.user._id),
     scope: "customer",
   }));
+  // A 6-digit PIN set during onboarding also satisfies the security requirement.
+  const hasPasskey = hasCredential || !!req.user.password;
   res.json({
     success: true,
     data: {

@@ -275,10 +275,17 @@ export const login = async (req: Request, res: Response) => {
             if (!await sendEmail(email, 'login')) return res.status(503).json(standardResponse(false, 'We couldn’t send your sign-in code. Wait a minute and try again.'));
             return res.json(standardResponse(true, 'Verification code sent.', { email }));
         }
-        user.lastLoginAt = new Date();
-        await user.save();
-        await issueSession(req, res, user, 'password');
-        return res.json(standardResponse(true, 'Signed in.', { sessionActive: true }));
+        // Phone login: send an OTP and require verification, mirroring email login.
+        const otp = generateOTP();
+        try {
+            await issueChallenge(phoneNumber, 'phone-login', otp);
+        } catch (challengeError: any) {
+            if (isChallengeCooldown(challengeError)) return res.status(429).json(standardResponse(false, challengeError.message));
+            throw challengeError;
+        }
+        const smsSent = await SMSService.sendOTP(phoneNumber, otp, 'login');
+        if (!smsSent) return res.status(503).json(standardResponse(false, 'We couldn’t send your sign-in code. Wait a minute and try again.'));
+        return res.json(standardResponse(true, 'Verification code sent.', { phoneNumber }));
     } catch (error) {
         if (isChallengeCooldown(error)) return res.status(429).json(standardResponse(false, error.message));
         return res.status(503).json(standardResponse(false, 'Sign-in is temporarily unavailable. Please try again shortly.'));
