@@ -323,7 +323,7 @@ const requireEnrollmentAuthentication: RequestHandler = async (
   const signedInAt = new Date(req.authSession.authenticatedAt || 0).getTime();
   const recentSignIn =
     signedInAt <= Date.now() && signedInAt > Date.now() - 5 * 60_000;
-  const verifiedMethod = ["password", "google", "registration"].includes(
+  const verifiedMethod = ["password", "google", "registration", "telegram"].includes(
     req.authSession.authenticationMethod,
   );
   const recoveryRestricted =

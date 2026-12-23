@@ -45,6 +45,8 @@ export interface IUser extends Document {
   isUnified: boolean;
   role?: string;
   googleId?: string;
+  telegramId?: string;
+  telegramUsername?: string;
   username?: string;
   authMethods: ('phone' | 'email' | 'google')[];
   createdAt: Date;
@@ -137,6 +139,16 @@ const userSchema: Schema = new Schema({
     sparse: true,
     unique: true
   },
+  telegramId: {
+    type: String,
+    sparse: true,
+    unique: true
+  },
+  telegramUsername: {
+    type: String,
+    required: false,
+    trim: true
+  },
   username: {
     type: String,
     unique: true,
@@ -147,7 +159,7 @@ const userSchema: Schema = new Schema({
   },
   authMethods: [{
     type: String,
-    enum: ['phone', 'email', 'google']
+    enum: ['phone', 'email', 'google', 'telegram']
   }],
   createdAt: {
     type: Date,
@@ -164,7 +176,7 @@ let migrationUserConn: Promise<mongoose.Connection> | undefined;
 // Auth services already hash passwords. Hash only new plaintext values so existing
 // bcrypt credentials are never hashed twice when an additive wallet field is saved.
 userSchema.pre('save', async function() {
-  if (!this.googleId && !this.password) throw new Error('Password is required for non-Google authentication');
+  if (!this.googleId && !this.telegramId && !this.password) throw new Error('Password is required for non-Google authentication');
   if (this.isModified('password') && this.password && !/^\$2[aby]\$\d{2}\$/.test(String(this.password))) {
     this.password = await bcrypt.hash(String(this.password), 10);
   }

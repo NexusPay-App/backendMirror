@@ -30,6 +30,7 @@ import platformWalletRoutes from './routes/platformWalletRoutes';
 import botchainRoutes from './routes/botchainRoutes';
 import giftRoutes from './routes/giftRoutes';
 import tonRoutes from './routes/tonRoutes';
+import voiceRoutes from './routes/voiceRoutes';
 import chainRoutes from './routes/chainRoutes';
 import stockRoutes from './stocks/routes';
 import verificationRoutes from './routes/verificationRoutes';
@@ -82,6 +83,7 @@ export function createApp() {
   app.use('/api/botchain', botchainRoutes);
   app.use('/api/gifts', giftRoutes);
   app.use('/api/ton', tonRoutes);
+  app.use('/api/voice', voiceRoutes);
   app.use('/api/chains', chainRoutes);
   app.use('/api/stocks', stockRoutes);
   app.use('/api/verifications', verificationRoutes);

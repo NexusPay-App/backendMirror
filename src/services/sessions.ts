@@ -124,7 +124,7 @@ export async function issueSession(
   req: Request,
   res: Response,
   user: any,
-  authenticationMethod?: "password" | "google" | "registration",
+  authenticationMethod?: "password" | "google" | "registration" | "telegram",
 ) {
   if (user.status && user.status !== "active")
     throw new Error("Account unavailable");

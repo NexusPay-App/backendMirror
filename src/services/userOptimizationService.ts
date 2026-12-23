@@ -131,6 +131,8 @@ export class UserOptimizationService {
     email?: string;
     password?: string;
     googleId?: string;
+    telegramId?: string;
+    telegramUsername?: string;
     name?: string;
     authMethods: string[];
   }): Promise<any> {
@@ -140,7 +142,7 @@ export class UserOptimizationService {
         name: userData.name,
         walletStatus: 'pending',
         role: 'user',
-        isVerified: userData.authMethods.includes('google') || false,
+        isVerified: userData.authMethods.includes('google') || userData.authMethods.includes('telegram') || false,
         isPhoneVerified: false,
         isEmailVerified: userData.authMethods.includes('google') || false,
         lastLogin: new Date()
