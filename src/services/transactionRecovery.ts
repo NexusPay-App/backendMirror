@@ -173,21 +173,16 @@ async function recoverEscrowToUserTransaction(tx: TransactionLogWithRecovery): P
     const tokenType = escrow.metadata?.tokenType || 'USDC';
     
     try {
-      // Mock user lookup since we don't have the actual userModel
-      // In a real implementation, this would use the actual User model
-      /*
       const { User } = await import('../models/userModel.js');
       const user = await User.findById(escrow.userId);
-      
+
       if (!user || !user.walletAddress) {
         logger.error(`User or wallet address not found for escrow ${escrow.transactionId}`);
         await markRecoveryAttempted(tx._id);
         return;
       }
-      */
-      
-      // For now, just use a mock wallet address
-      const userWalletAddress = `0x${escrow.userId.toString().padStart(40, '0')}`;
+
+      const userWalletAddress = user.walletAddress;
       
       // Queue token transfer
       logger.info(`Requeuing token transfer for escrow ${escrow.transactionId}`);

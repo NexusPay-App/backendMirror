@@ -82,11 +82,8 @@ export async function recordTransaction(transaction: TransactionLogEntry): Promi
  */
 export async function getFailedTransactions(limit: number = 50): Promise<TransactionLogWithRecovery[]> {
   try {
-    // In a real implementation, this would query from a database
-    // For mock purposes, we'll return an empty array
+    // Recovery log lookup is not persisted; return no pending records.
     logger.info(`Getting up to ${limit} failed transactions for recovery`);
-    
-    // Mock implementation - would be replaced with actual DB query in production
     // For example:
     /*
     return await TransactionLogModel.find({

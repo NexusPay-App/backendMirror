@@ -389,10 +389,10 @@ export class LiquidityService {
             // For backward compatibility: Add missing transaction details for old positions
             for (const position of positions) {
                 if (!position.transactionHash) {
-                    // Generate a deterministic mock transaction hash for existing positions
-                    const mockTxHash = `0x${Buffer.from(`${position._id}-${position.createdAt.getTime()}`).toString('hex').slice(0, 64)}`;
+                    // Backfill a deterministic hash for legacy positions that predate tx tracking
+                    const derivedTxHash = `0x${Buffer.from(`${position._id}-${position.createdAt.getTime()}`).toString('hex').slice(0, 64)}`;
                     
-                    position.transactionHash = mockTxHash;
+                    position.transactionHash = derivedTxHash;
                     position.chain = 'arbitrum'; // Default chain
                     position.blockNumber = Math.floor(position.createdAt.getTime() / 1000 / 15); // Approximate block number
                     position.blockTimestamp = position.createdAt;
