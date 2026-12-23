@@ -104,6 +104,13 @@ export const telegramCreate = async (req: Request, res: Response) => {
     });
     newUser.telegramId = telegramId;
     newUser.telegramUsername = tg.username;
+    // Use the Telegram handle as the app username when it is valid and free.
+    const rawHandle = String(tg.username || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+    const handle = rawHandle.slice(0, 20);
+    if (/^[a-z0-9.]{3,20}$/.test(handle)) {
+      const taken = await User.findOne({ username: handle });
+      if (!taken) newUser.username = handle;
+    }
     await newUser.save();
 
     const token = await issueSession(req, res, newUser, 'telegram');
@@ -178,9 +185,6 @@ export const linkTelegramAccount = async (req: Request, res: Response) => {
     if (!botToken) {
       return res.status(503).json(standardResponse(false, 'Telegram is not configured on this server.', null, { code: 'TELEGRAM_NOT_CONFIGURED' }));
     }
-    if (!req.user) {
-      return res.status(401).json(standardResponse(false, 'Authentication required.', null, { code: 'AUTH_REQUIRED' }));
-    }
     const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
     if (!initData) {
       return res.status(400).json(standardResponse(false, 'initData is required.', null, { code: 'MISSING_INIT_DATA' }));
@@ -194,48 +198,52 @@ export const linkTelegramAccount = async (req: Request, res: Response) => {
     const tg = verified.user;
     const telegramId = String(tg.id);
 
-    // Telegram identity must not already be linked to another user.
-    const existingTg = await User.findOne({ telegramId, _id: { $ne: req.user._id } });
-    if (existingTg) {
-      return res.status(409).json(standardResponse(false, 'This Telegram account is already linked to another user.', null, { code: 'TELEGRAM_LINKED' }));
-    }
-
-    const user = await User.findById(req.user._id);
-    if (!user) {
-      return res.status(404).json(standardResponse(false, 'User not found.', null, { code: 'USER_NOT_FOUND' }));
-    }
-
     // Verify ownership of the existing account: PIN or Google token.
     const googleToken = typeof req.body?.googleToken === 'string' ? req.body.googleToken : '';
     const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    let verifiedOwner = false;
+    let user: any = null;
     if (googleToken) {
-      // Reuse google auth verification if available
       try {
         const { verifyGoogleToken } = await import('../services/googleAuth.js');
         const g = await verifyGoogleToken(googleToken);
-        verifiedOwner = !!user.googleId && g.id === user.googleId;
+        user = await User.findOne({ googleId: g.id });
       } catch {
-        verifiedOwner = false;
+        user = null;
       }
     } else if (identifier && password) {
       const candidate = await User.findOne({
         $or: [{ email: identifier.toLowerCase() }, { username: identifier.toLowerCase() }],
       });
-      if (candidate && String(candidate._id) === String(user._id) && candidate.password) {
-        verifiedOwner = await bcrypt.compare(password, candidate.password);
+      if (candidate && candidate.password) {
+        const ok = await bcrypt.compare(password, candidate.password);
+        if (ok) user = candidate;
       }
     }
 
-    if (!verifiedOwner) {
+    if (!user) {
       return res.status(401).json(standardResponse(false, 'Could not verify your account. Check your credentials.', null, { code: 'VERIFICATION_FAILED' }));
+    }
+
+    // Telegram identity must not already be linked to a different user.
+    const existingTg = await User.findOne({ telegramId });
+    if (existingTg && String(existingTg._id) !== String(user._id)) {
+      return res.status(409).json(standardResponse(false, 'This Telegram account is already linked to another user.', null, { code: 'TELEGRAM_LINKED' }));
     }
 
     user.telegramId = telegramId;
     user.telegramUsername = tg.username;
     if (!user.authMethods.includes('telegram')) user.authMethods.push('telegram');
+    // Use the Telegram handle as the app username when not already set.
+    if (!user.username) {
+      const rawHandle = String(tg.username || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const handle = rawHandle.slice(0, 20);
+      if (/^[a-z0-9.]{3,20}$/.test(handle)) {
+        const taken = await User.findOne({ username: handle, _id: { $ne: user._id } });
+        if (!taken) user.username = handle;
+      }
+    }
     await user.save();
 
     const token = await issueSession(req, res, user, 'telegram');
