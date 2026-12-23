@@ -14,8 +14,6 @@ import {
     withdrawFeesToMainWallet,
     submitMpesaReceiptManually,
     getTransactionsRequiringIntervention,
-    testWebhookLogging,
-    testB2BCallback,
     manualRollback,
     payWithCrypto
 } from '../controllers/mpesaController';
@@ -33,7 +31,7 @@ import { cryptoSpendingProtection } from '../middleware/rateLimiting';
 import { authenticateSecurity, securityRole, requireFreshSecurityMutation } from './securityRoutes';
 
 const router = express.Router();
-router.use(['/platform-wallet', '/withdraw-fees', '/test-webhook-logging', '/test-b2b-callback'], authenticateSecurity, securityRole('administrator'), requireFreshSecurityMutation);
+router.use(['/platform-wallet', '/withdraw-fees'], authenticateSecurity, securityRole('administrator'), requireFreshSecurityMutation);
 const requireRamp = (mode: RampMode): express.RequestHandler => (req, res, next) => {
   const capabilities = mpesaCapabilities();
   if (!capabilities.modes[mode]) return void res.status(503).json({success: false, message: 'This M-Pesa payment option is not available yet.'});
@@ -80,10 +78,6 @@ router.post('/manual-rollback', enforceStrictAuth, manualRollback);
 // Admin routes (requires admin role)
 router.get('/platform-wallet', enforceStrictAuth, isAdmin, getPlatformWalletStatus);
 router.post('/withdraw-fees', enforceStrictAuth, isAdmin, withdrawFeesToMainWallet);
-
-// Test webhook logging route
-router.post('/test-webhook-logging', authenticateToken, isAdmin, testWebhookLogging);
-router.post('/test-b2b-callback', authenticateToken, isAdmin, testB2BCallback);
 
 // 🚀 NEW: Crypto Spending - Pay Paybills/Tills with Crypto (with comprehensive protection)
 router.post('/pay-with-crypto', 

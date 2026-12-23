@@ -2866,60 +2866,6 @@ export const getTransactionsRequiringIntervention = async (req: Request, res: Re
 };
 
 /**
- * Test webhook endpoint to verify webhook connectivity and logging
- */
-export const testWebhookLogging = async (req: Request, res: Response) => {
-    const timestamp = new Date().toISOString();
-    const testId = randomUUID().slice(0, 8);
-    
-    // Test the prominent logging functions
-    logProminentWebhookReceived(req);
-    logProminentMpesaReceipt(testId, "TEST123456", 100, "test-transaction-id");
-    
-    // Log success
-    const separator = "✅".repeat(50);
-    process.stdout.write(`\n${separator}\n`);
-    process.stdout.write(`🧪 WEBHOOK TEST COMPLETED - ${timestamp}\n`);
-    process.stdout.write(`🆔 Test ID: ${testId}\n`);
-    process.stdout.write(`📱 If you can see this, webhook logging is working!\n`);
-    process.stdout.write(`${separator}\n\n`);
-    
-    res.status(200).json({
-        success: true,
-        message: "Webhook test completed - check your terminal for prominent logging",
-        data: {
-            testId,
-            timestamp,
-            note: "If you can see prominent logging in your terminal, webhooks will be visible"
-        }
-    });
-};
-
-/**
- * Test B2B callback endpoint
- */
-export const testB2BCallback = async (req: Request, res: Response) => {
-    console.log("🧪 [B2B-TEST] B2B callback test endpoint called");
-    console.log("📲 [B2B-TEST] Request body:");
-    console.log("📲 [B2B-TEST] Request headers:");
-    
-    // Simulate a B2B callback response
-    const testResponse = {
-        success: true,
-        message: "B2B callback test successful",
-        timestamp: new Date().toISOString(),
-        receivedData: {
-            body: req.body,
-            headers: req.headers
-        }
-    };
-    
-    console.log("✅ [B2B-TEST] B2B callback test completed successfully");
-    
-    res.status(200).json(testResponse);
-};
-
-/**
  * Manual rollback endpoint for testing and emergency situations
  */
 export const manualRollback = async (req: Request, res: Response) => {

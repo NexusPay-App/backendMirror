@@ -137,39 +137,6 @@ export class RampService {
     }
 
     // Process a ramp transaction
-    static async processTransaction(transactionId: string): Promise<IRampTransaction> {
-        const transaction = await RampTransaction.findById(transactionId);
-        if (!transaction) {
-            throw new Error('Transaction not found');
-        }
-
-        // Update status to processing
-        transaction.status = RampStatus.PROCESSING;
-        await transaction.save();
-
-        try {
-            // Implement actual processing logic here
-            // For on-ramp: process fiat payment and transfer crypto
-            // For off-ramp: process crypto transfer and initiate fiat payment
-
-            const startTime = Date.now();
-
-            // Simulate processing
-            await new Promise(resolve => setTimeout(resolve, 2000));
-
-            // Update transaction status and processing time
-            transaction.status = RampStatus.COMPLETED;
-            transaction.processingTime = (Date.now() - startTime) / 60000; // Convert to minutes
-            await transaction.save();
-
-            return transaction;
-        } catch (error) {
-            transaction.status = RampStatus.FAILED;
-            await transaction.save();
-            throw error;
-        }
-    }
-
     // Get user's ramp transactions
     static async getUserTransactions(
         userId: string,

@@ -5,7 +5,6 @@ import {
   clearFailedTransactionsAndRestart
 } from './platformWallet';
 import { recoverFailedTransactions, scheduleRecoveryScans } from './transactionRecovery';
-import { getTransactionMetrics } from './transactionLogger';
 import pino from 'pino';
 import { Redis } from 'ioredis';
 import config from '../config/env';
