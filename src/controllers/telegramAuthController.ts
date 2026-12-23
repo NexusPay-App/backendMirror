@@ -206,13 +206,30 @@ export const linkTelegramAccount = async (req: Request, res: Response) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     let user: any = null;
+    let googleUser: any = null;
     if (googleToken) {
       try {
         const { verifyGoogleToken } = await import('../services/googleAuth.js');
-        const g = await verifyGoogleToken(googleToken);
-        user = await User.findOne({ googleId: g.id });
+        googleUser = await verifyGoogleToken(googleToken);
+        user = await User.findOne({ googleId: googleUser.id });
+        // If no user with this Google ID but an account exists with the same email,
+        // do not auto-create; let the user link via PIN instead.
+        if (!user) {
+          const emailOwner = await User.findOne({ email: String(googleUser.email || '').toLowerCase() });
+          if (emailOwner) {
+            return res.status(401).json(standardResponse(false, 'An account with this email already exists. Sign in with your PIN, then link Google in account settings.', null, { code: 'VERIFICATION_FAILED' }));
+          }
+          // New Google user: create a personal account, then link Telegram.
+          user = await UserOptimizationService.createPersonalAccount({
+            email: googleUser.email,
+            googleId: googleUser.id,
+            name: googleUser.name,
+            authMethods: ['google'],
+          });
+        }
       } catch {
         user = null;
+        googleUser = null;
       }
     } else if (identifier && password) {
       const candidate = await User.findOne({
