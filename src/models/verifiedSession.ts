@@ -10,7 +10,7 @@ const schema = new Schema({
   authenticatedAt: Date,
   authenticationMethod: {
     type: String,
-    enum: ["password", "google", "registration"],
+    enum: ["password", "google", "registration", "telegram"],
   },
   securityVersion: Number,
   userAgent: String,
