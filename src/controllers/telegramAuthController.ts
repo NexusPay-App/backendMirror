@@ -98,19 +98,21 @@ export const telegramCreate = async (req: Request, res: Response) => {
     }
 
     const name = [tg.first_name, tg.last_name].filter(Boolean).join(' ').trim() || tg.username || `tg_${tg.id}`;
+    const rawHandle = String(tg.username || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+    const handle = rawHandle.slice(0, 20);
+    let username: string | undefined;
+    if (/^[a-z0-9.]{3,20}$/.test(handle)) {
+      const taken = await User.findOne({ username: handle });
+      if (!taken) username = handle;
+    }
+
     const newUser = await UserOptimizationService.createPersonalAccount({
       name,
       authMethods: ['telegram'],
+      telegramId,
+      telegramUsername: tg.username,
     });
-    newUser.telegramId = telegramId;
-    newUser.telegramUsername = tg.username;
-    // Use the Telegram handle as the app username when it is valid and free.
-    const rawHandle = String(tg.username || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
-    const handle = rawHandle.slice(0, 20);
-    if (/^[a-z0-9.]{3,20}$/.test(handle)) {
-      const taken = await User.findOne({ username: handle });
-      if (!taken) newUser.username = handle;
-    }
+    if (username) newUser.username = username;
     await newUser.save();
 
     const token = await issueSession(req, res, newUser, 'telegram');

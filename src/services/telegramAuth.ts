@@ -36,8 +36,8 @@ export function verifyTelegramInitData(initData: string, botToken: string): Veri
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
 
-  // secret_key = SHA256(bot_token); hmac = HMAC_SHA256(secret_key, data_check_string)
-  const secretKey = crypto.createHash('sha256').update(botToken).digest();
+  // secret_key = HMAC_SHA256(bot_token, "WebAppData"); hmac = HMAC_SHA256(secret_key, data_check_string)
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
   const hmac = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
 
   // Constant-time compare

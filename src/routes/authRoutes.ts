@@ -72,7 +72,7 @@ router.post('/google', validate(googleAuthValidation), googleAuth);
 router.post('/telegram', telegramAuth);
 router.post('/telegram/create', telegramCreate);
 router.post('/telegram/verify', telegramVerify);
-router.post('/telegram/link', authenticate, linkTelegramAccount);
+router.post('/telegram/link', linkTelegramAccount);
 router.post('/google/link', authenticate, requireFreshAuthentication, validate(linkGoogleValidation), linkGoogleAccount);
 
 // Account settings routes (for adding phone/password after Google signup)
