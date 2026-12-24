@@ -19,7 +19,7 @@ import {
   verifyPhoneAndPassword,
   linkGoogleAccount
 } from '../controllers/authController';
-import { telegramAuth, telegramCreate, telegramVerify, linkTelegramAccount } from '../controllers/telegramAuthController';
+import { telegramAuth, telegramCreate, telegramVerify, linkTelegramAccount, telegramExchange } from '../controllers/telegramAuthController';
 import { validate } from '../middleware/validation';
 import {
   registerValidation,
@@ -73,6 +73,7 @@ router.post('/telegram', telegramAuth);
 router.post('/telegram/create', telegramCreate);
 router.post('/telegram/verify', telegramVerify);
 router.post('/telegram/link', linkTelegramAccount);
+router.post('/telegram/exchange', telegramExchange);
 router.post('/google/link', authenticate, requireFreshAuthentication, validate(linkGoogleValidation), linkGoogleAccount);
 
 // Account settings routes (for adding phone/password after Google signup)

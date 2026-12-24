@@ -6,6 +6,22 @@ import { issueSession } from '../services/sessions';
 import { registerVerifiedSession } from '../middleware/strictAuthMiddleware';
 import { standardResponse } from '../services/utils';
 import { verifyTelegramInitData } from '../services/telegramAuth';
+import crypto from 'crypto';
+
+// In-memory store for one-time codes used by the external-browser Google flow.
+const pendingCodes = new Map<string, { userId: string; expires: number }>();
+function storeCode(userId: string): string {
+  const code = crypto.randomUUID();
+  pendingCodes.set(code, { userId, expires: Date.now() + 5 * 60 * 1000 });
+  return code;
+}
+function takeCode(code: string): string | null {
+  const entry = pendingCodes.get(code);
+  if (!entry) return null;
+  pendingCodes.delete(code);
+  if (entry.expires < Date.now()) return null;
+  return entry.userId;
+}
 
 function userPayload(user: any, isNewUser = false) {
   return {
@@ -268,9 +284,59 @@ export const linkTelegramAccount = async (req: Request, res: Response) => {
     const token = await issueSession(req, res, user, 'telegram');
     await registerVerifiedSession(token, String(user._id));
 
-    return res.json(standardResponse(true, 'Telegram account linked successfully.', userPayload(user, false)));
+    const payload: any = userPayload(user, false);
+    if (req.body?.external === true) {
+      const code = storeCode(String(user._id));
+      payload.code = code;
+      // Bridge the session back into the Telegram Mini App without relying on a
+      // Main Mini App deep link: send the user a message with an inline button
+      // that opens the Mini App with the one-time code in the URL.
+      try {
+        const botToken = process.env.TELEGRAM_BOT_TOKEN;
+        const appUrl = (process.env.APP_URL || process.env.FRONTEND_URL || 'https://app.nexuspayapp.xyz').replace(/\/$/, '');
+        if (botToken) {
+          const buttonUrl = `${appUrl}/?code=${encodeURIComponent(code)}`;
+          await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: telegramId,
+              text: 'Your Google sign-in is complete. Tap the button below to return to NexusPay.',
+              reply_markup: { inline_keyboard: [[{ text: 'Open NexusPay', web_app: { url: buttonUrl } }] ] },
+            }),
+          });
+        }
+      } catch (e) {
+        console.error('Failed to send Telegram bridge message:', e);
+      }
+    }
+    return res.json(standardResponse(true, 'Telegram account linked successfully.', payload));
   } catch (error) {
     console.error('Error in linkTelegramAccount:', error);
     return res.status(500).json(standardResponse(false, 'Failed to link Telegram account.'));
+  }
+};
+
+// Exchange a one-time code (issued by the external-browser Google flow) for a session.
+export const telegramExchange = async (req: Request, res: Response) => {
+  try {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    if (!code) {
+      return res.status(400).json(standardResponse(false, 'Code is required.', null, { code: 'MISSING_CODE' }));
+    }
+    const userId = takeCode(code);
+    if (!userId) {
+      return res.status(401).json(standardResponse(false, 'Invalid or expired code.', null, { code: 'INVALID_CODE' }));
+    }
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json(standardResponse(false, 'Account not found.', null, { code: 'NOT_FOUND' }));
+    }
+    const token = await issueSession(req, res, user, 'telegram');
+    await registerVerifiedSession(token, String(user._id));
+    return res.json(standardResponse(true, 'Telegram sign in successful', userPayload(user, false)));
+  } catch (error) {
+    console.error('Error in telegramExchange:', error);
+    return res.status(500).json(standardResponse(false, 'Telegram authentication failed.'));
   }
 };
